@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Git Graph</title>
+</head>
+<body class="dark">
+  <div id="root" class="workbench">
+    <!-- Top Mode & Path Bar -->
+    <header class="wb-header">
+      <div class="wb-mode-tabs" role="tablist">
+        <button id="tab-local" class="wb-tab spring-btn active" type="button" role="tab" aria-selected="true">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <path d="M5 3.25a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0Zm0 2.122a2.25 2.25 0 1 0-1.5 0v.878A2.25 2.25 0 0 0 5.75 8.5h1.5v2.128a2.251 2.251 0 1 0 1.5 0V8.5h1.5a2.25 2.25 0 0 0 2.25-2.25v-.878a2.25 2.25 0 1 0-1.5 0v.878a.75.75 0 0 1-.75.75h-4.5A.75.75 0 0 1 5 6.25v-.878Zm3.75 7.378a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0Zm3-8.75a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5Z"/>
+          </svg>
+          <span>本地仓库</span>
+        </button>
+        <button id="tab-remote" class="wb-tab spring-btn" type="button" role="tab" aria-selected="false">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.012 8.012 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
+          </svg>
+          <span>远程 GitHub</span>
+        </button>
+      </div>
+
+      <!-- Local Path Switcher -->
+      <div id="local-path-bar" class="wb-path-group">
+        <input id="local-path-input" class="wb-input" type="text" placeholder="输入或粘贴任意本地目录路径，如 D:\projects\my-app" spellcheck="false" />
+        <button id="btn-go-local" class="wb-btn spring-btn" type="button" title="切换到此本地路径">切换</button>
+        <button id="btn-browse-local" class="wb-btn wb-btn-secondary spring-btn" type="button" title="浏览本地磁盘目录">浏览…</button>
+        <select id="recent-local-select" class="wb-select wb-recent-select" title="最近打开的本地仓库">
+          <option value="">最近仓库…</option>
+        </select>
+      </div>
+
+      <!-- Remote Repo Switcher -->
+      <div id="remote-path-bar" class="wb-path-group" hidden>
+        <input id="remote-repo-input" class="wb-input" type="text" placeholder="输入 owner/repo 或 GitHub URL，如 GIS-Info/web-git-graph" spellcheck="false" />
+        <button id="btn-go-remote" class="wb-btn spring-btn" type="button">加载</button>
+        <select id="recent-remote-select" class="wb-select wb-recent-select" title="最近查看的远程仓库">
+          <option value="">常用/最近…</option>
+        </select>
+        <button id="btn-token-modal" class="wb-btn wb-btn-ghost spring-btn" type="button" title="配置 GitHub Personal Access Token 避免速率限制">Token</button>
+      </div>
+
+      <!-- Pure Black/White & Haptic Toggles -->
+      <div class="wb-header-utils">
+        <button id="btn-toggle-haptic" class="wb-btn wb-btn-ghost spring-btn active-util" type="button" title="开启/关闭点击力反馈音效与震感">⚡ 力反馈</button>
+        <button id="btn-toggle-bg" class="wb-btn wb-btn-ghost spring-btn" type="button" title="在纯黑 (#000) 与纯白 (#fff) 背景间切换">◐ 黑/白</button>
+      </div>
+    </header>
+
+    <!-- Local Git Branch Pills & Operations Bar -->
+    <div id="local-ops-bar" class="wb-ops-bar" hidden>
+      <div class="wb-branch-zone">
+        <span class="wb-ops-label">分支:</span>
+        <div id="branch-pills-strip" class="wb-branch-pills" role="group" aria-label="本地分支列表"></div>
+        <button id="btn-remote-branches" class="wb-btn wb-btn-ghost spring-btn wb-branch-more" type="button" hidden>远程分支 ▾</button>
+        <button id="btn-new-branch" class="wb-btn wb-btn-secondary spring-btn wb-branch-add" type="button" title="新建并切换分支">+ 新建分支</button>
+      </div>
+      <div class="wb-ops-right">
+        <span id="worktree-badge" class="wb-badge" hidden></span>
+        <button id="btn-stash-push" class="wb-btn wb-btn-ghost spring-btn" type="button" title="暂存未提交修改 (git stash push -u)" hidden>暂存</button>
+        <button id="btn-stash-pop" class="wb-btn wb-btn-ghost spring-btn" type="button" title="恢复最近暂存 (git stash pop)" hidden>恢复 Stash</button>
+        <button id="btn-git-fetch" class="wb-btn wb-btn-ghost spring-btn" type="button" title="git fetch --all --prune">Fetch</button>
+        <button id="btn-git-pull" class="wb-btn wb-btn-ghost spring-btn" type="button" title="git pull --ff-only">Pull</button>
+        <button id="btn-jump-remote" class="wb-btn wb-btn-accent-outline spring-btn" type="button" hidden></button>
+      </div>
+    </div>
+
+    <!-- Remote Sub-view Switcher -->
+    <div id="remote-ops-bar" class="wb-ops-bar" hidden>
+      <div class="wb-subtabs">
+        <button class="wb-subtab spring-btn active" data-remote-view="graph" type="button">泳道分支树 (Web Git Graph)</button>
+        <button class="wb-subtab spring-btn" data-remote-view="commits" type="button">提交卡片流 (MCP Apps)</button>
+        <button class="wb-subtab spring-btn" data-remote-view="diff" type="button">版本对比与 Diff (MCP Apps)</button>
+      </div>
+      <div id="remote-diff-controls" class="wb-ops-right" hidden>
+        <input id="diff-base-input" class="wb-input wb-input-sm" type="text" placeholder="Base (分支/SHA，可留空)" />
+        <span class="wb-muted">→</span>
+        <input id="diff-head-input" class="wb-input wb-input-sm" type="text" placeholder="Head (分支/SHA，如 main)" />
+        <button id="btn-run-remote-diff" class="wb-btn wb-btn-secondary spring-btn" type="button">对比 Diff</button>
+      </div>
+    </div>
+
+    <!-- Toast Notification Banner -->
+    <div id="toast-bar" class="wb-toast" hidden></div>
+
+    <!-- Main Workspace Area -->
+    <main id="wb-stage" class="wb-main">
+      <!-- Local Non-Git Empty / Picker State -->
+      <section id="local-empty-view" class="wb-empty-state" hidden></section>
+
+      <!-- Local Swimlane Graph (<web-git-graph>) -->
+      <section id="local-graph-wrap" class="wb-graph-wrap" hidden>
+        <web-git-graph id="local-git-graph" hosted theme="dark"></web-git-graph>
+      </section>
+
+      <!-- Remote Swimlane Graph (<web-git-graph>) -->
+      <section id="remote-graph-wrap" class="wb-graph-wrap" hidden>
+        <web-git-graph id="remote-git-graph" hosted theme="dark"></web-git-graph>
+      </section>
+
+      <!-- Remote Commits Feed (apigene/mcp-apps github-list-commits) -->
+      <section id="remote-commits-wrap" class="wb-scroll-pane" hidden></section>
+
+      <!-- Remote / Local Rich Diff View (apigene/mcp-apps github-commit-diff) -->
+      <section id="remote-diff-wrap" class="wb-scroll-pane" hidden></section>
+    </main>
+
+    <!-- Bottom Selected Commit / Quick AI Context Bar -->
+    <footer id="selection-footer" class="wb-footer" hidden>
+      <div class="wb-footer-info">
+        <code id="sel-sha" class="wb-sha-pill"></code>
+        <span id="sel-title" class="wb-sel-title"></span>
+      </div>
+      <div class="wb-footer-actions">
+        <button id="btn-sel-rich-diff" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" type="button">详尽 Diff</button>
+        <button id="btn-sel-checkout" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" type="button">检出此版本</button>
+        <button id="btn-sel-branch" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" type="button">在此建分支</button>
+        <button id="btn-sel-context" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" type="button" hidden>附加到对话</button>
+        <button id="btn-sel-ask" class="wb-btn wb-btn-secondary wb-btn-xs spring-btn" type="button" hidden>让 AI 分析</button>
+      </div>
+    </footer>
+
+    <!-- Context Menu / Remote Branch Popover -->
+    <div id="ctx-menu" class="wb-ctx-menu" hidden></div>
+
+    <!-- Modal Container -->
+    <div id="modal-backdrop" class="wb-modal-backdrop" hidden>
+      <div id="modal-box" class="wb-modal" role="dialog" aria-modal="true"></div>
+    </div>
+  </div>
+  <script type="module" src="/src/ui/app.ts"></script>
+</body>
+</html>

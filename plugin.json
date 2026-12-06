@@ -1,0 +1,12 @@
+{
+  "name": "git-graph",
+  "displayName": "Git Graph",
+  "version": "1.0.0",
+  "description": "交互式 Git 分支泳道树与远程 GitHub 提交/Diff 浏览器（融合 GIS-Info/web-git-graph 与 apigene/mcp-apps），支持任意切换本地目录、弹簧力反馈分支检出与新建分支。",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打开 Git Graph 查看本地仓库的分支提交树",
+    "在 Git Graph 中打开 GIS-Info/web-git-graph 的远程提交历史",
+    "打开指定目录的 Git 树面板让我切换分支和查看改动"
+  ]
+}

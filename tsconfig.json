@@ -1,0 +1,21 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "resolveJsonModule": true,
+    "baseUrl": ".",
+    "paths": {
+      "@web-git-graph/protocol": ["./vendor/web-git-graph/protocol/src/index.ts"],
+      "@web-git-graph/web": ["./vendor/web-git-graph/web/src/index.ts"],
+      "@web-git-graph/web/register": ["./vendor/web-git-graph/web/src/register.ts"],
+      "@web-git-graph/web/providers/github": ["./vendor/web-git-graph/web/src/providers/github.ts"],
+      "@web-git-graph/node": ["./vendor/web-git-graph/node/src/index.ts"]
+    }
+  },
+  "include": ["src/**/*", "app.html"]
+}
