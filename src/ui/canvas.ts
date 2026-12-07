@@ -375,6 +375,112 @@ export class InteractiveGitCanvas {
     if (this.data) this.render();
   }
 
+  public openBranchPairPreview(srcBranch: string, dstBranch: string): void {
+    const data = this.data;
+    if (!data) return;
+    const branchShaMap = new Map(data.localBranches.map((b) => [b.name, b.sha]));
+    const srcSha = branchShaMap.get(srcBranch) || "";
+    const dstSha = branchShaMap.get(dstBranch) || "";
+    if (!srcSha || !dstSha) return;
+    const byOid = new Map(data.commits.map((c) => [c.oid, c]));
+    const resolved = this.resolveBranchPairOptions(
+      srcBranch,
+      srcSha,
+      srcBranch === data.currentBranch && !data.detachedHead,
+      dstBranch,
+      dstSha,
+      byOid
+    );
+    if (resolved) {
+      this.openActionPreviewModal({ ...resolved, sourceSha: srcSha });
+    }
+  }
+
+  private resolveBranchPairOptions(
+    srcBranch: string,
+    srcSha: string,
+    isSrcCurrent: boolean,
+    dstBranch: string,
+    dstSha: string,
+    byOid: Map<string, CanvasCommit>
+  ): {
+    title: string;
+    options: PreviewOption[];
+    sourceBranch: string;
+    targetBranch?: string;
+    targetSha: string;
+    allowDirectionSwap: boolean;
+  } | null {
+    const data = this.data!;
+    if (srcSha === dstSha) {
+      if (isSrcCurrent && dstBranch !== data.currentBranch) {
+        return {
+          title: `切换当前分支：${srcBranch} → ${dstBranch}`,
+          options: [{ op: "checkout", label: `切换到分支 ${dstBranch}`, badge: "Checkout" }],
+          sourceBranch: srcBranch,
+          targetBranch: dstBranch,
+          targetSha: dstSha,
+          allowDirectionSwap: false
+        };
+      }
+      if (!isSrcCurrent && dstBranch === data.currentBranch) {
+        return {
+          title: `切换当前分支：${dstBranch} → ${srcBranch}`,
+          options: [{ op: "checkout", label: `切换到分支 ${srcBranch}`, badge: "Checkout" }],
+          sourceBranch: dstBranch,
+          targetBranch: srcBranch,
+          targetSha: srcSha,
+          allowDirectionSwap: false
+        };
+      }
+      this.callbacks.onShowToast(`「${srcBranch}」与「${dstBranch}」已在同一提交 (${shortSha(srcSha)}) 上，无需合并或变基`);
+      return null;
+    }
+
+    const srcInDst = isCommitReachableFrom(srcSha, dstSha, byOid);
+    const dstInSrc = isCommitReachableFrom(dstSha, srcSha, byOid);
+
+    if (srcInDst) {
+      return {
+        title: `快进同步：${srcBranch} → ${dstBranch}`,
+        options: [
+          { op: "move_branch", label: `快进同步（把 ${srcBranch} 推进到 ${dstBranch}）`, badge: "Fast-Forward" }
+        ],
+        sourceBranch: srcBranch,
+        targetBranch: dstBranch,
+        targetSha: dstSha,
+        allowDirectionSwap: false
+      };
+    }
+
+    if (dstInSrc) {
+      return {
+        title: `合并分支：${srcBranch} → ${dstBranch}`,
+        options: [
+          { op: "merge", label: `Merge 合并 (${srcBranch} → ${dstBranch})`, badge: "同步到目标分支" },
+          { op: "move_branch", label: `移动指针 (把 ${srcBranch} 退回到 ${dstBranch})`, badge: "回退指针" }
+        ],
+        sourceBranch: srcBranch,
+        targetBranch: dstBranch,
+        targetSha: dstSha,
+        allowDirectionSwap: false
+      };
+    }
+
+    return {
+      title: `分支操作：${srcBranch} ⇄ ${dstBranch}`,
+      options: [
+        { op: "merge", label: `Merge 汇合 (${srcBranch} → ${dstBranch})`, badge: "保留双线汇合" },
+        { op: "rebase", label: `Rebase 变基 (${srcBranch} 接到 ${dstBranch} 后)`, badge: "变基为直线" },
+        { op: "move_branch", label: `移动指针 (把 ${srcBranch} 移到 ${dstBranch})`, badge: "git branch -f" }
+      ],
+      sourceBranch: srcBranch,
+      targetBranch: dstBranch,
+      targetSha: dstSha,
+      allowDirectionSwap: true
+    };
+  }
+
   public focusHead(): void {
     const scroller = this.container.querySelector<HTMLElement>(".ic-viewport");
     if (!scroller || !this.data || !this.lastLayout) return;
@@ -845,17 +951,45 @@ export class InteractiveGitCanvas {
       if (session.kind === "commit") {
         if (!session.hoverTargetOid && !session.hoverTargetBranch) return;
         const tipBr = !session.hoverTargetBranch && session.hoverTargetOid
-          ? data.localBranches.find((b) => b.sha === session.hoverTargetOid)
+          ? (
+              data.localBranches.find((b) => b.sha === session.hoverTargetOid && b.name === data.currentBranch) ||
+              data.localBranches.find((b) => b.sha === session.hoverTargetOid)
+            )
           : undefined;
         const destBranch = session.hoverTargetBranch || tipBr?.name;
         if (!destBranch) {
-          this.callbacks.onShowToast("请将「⇢」拖到目标分叉分支的便利贴上执行摘取（Cherry-pick）");
+          this.callbacks.onShowToast("请将「⇢」拖到目标分支的便利贴或末端节点上");
           return;
         }
         const destSha = branchShaMap.get(destBranch) || session.hoverTargetOid || "";
         if (isCommitReachableFrom(session.originSha, destSha, byOid)) {
-          this.callbacks.onShowToast(`分支「${destBranch}」已经包含提交 ${shortSha(session.originSha)}，无需重复摘取`);
+          this.callbacks.onShowToast(`分支「${destBranch}」已经包含提交 ${shortSha(session.originSha)}，无需重复合并或摘取`);
           return;
+        }
+        const originTipBranch = data.localBranches.find(
+          (b) => b.sha === session.originSha && b.name !== destBranch
+        );
+        if (originTipBranch) {
+          const pair = this.resolveBranchPairOptions(
+            originTipBranch.name,
+            session.originSha,
+            originTipBranch.name === data.currentBranch && !data.detachedHead,
+            destBranch,
+            destSha,
+            byOid
+          );
+          if (pair) {
+            this.openActionPreviewModal({
+              ...pair,
+              options: [
+                ...pair.options,
+                { op: "cherry_pick", label: `仅摘取此提交 (${shortSha(session.originSha)})`, badge: "Cherry-pick" }
+              ],
+              sourceOriginBranch: originTipBranch.name,
+              sourceSha: session.originSha
+            });
+            return;
+          }
         }
         const originBranch = data.localBranches.find(
           (b) => b.name !== destBranch && isCommitReachableFrom(session.originSha, b.sha, byOid)
@@ -877,100 +1011,35 @@ export class InteractiveGitCanvas {
         const srcBranch = session.branchName;
         const srcSha = session.originSha;
 
-        const buildBranchPairOptions = (dstBranch: string, dstSha: string): {
-          title: string;
-          options: PreviewOption[];
-          sourceBranch: string;
-          targetBranch?: string;
-          targetSha: string;
-          allowDirectionSwap: boolean;
-        } | null => {
-          // 1. Both branches sit on the exact same commit
-          if (srcSha === dstSha) {
-            if (session.isCurrent && dstBranch !== data.currentBranch) {
-              return {
-                title: `切换当前分支：${srcBranch} → ${dstBranch}`,
-                options: [{ op: "checkout", label: `切换到分支 ${dstBranch}`, badge: "Checkout" }],
-                sourceBranch: srcBranch,
-                targetBranch: dstBranch,
-                targetSha: dstSha,
-                allowDirectionSwap: false
-              };
-            }
-            if (!session.isCurrent && dstBranch === data.currentBranch) {
-              return {
-                title: `切换当前分支：${dstBranch} → ${srcBranch}`,
-                options: [{ op: "checkout", label: `切换到分支 ${srcBranch}`, badge: "Checkout" }],
-                sourceBranch: dstBranch,
-                targetBranch: srcBranch,
-                targetSha: srcSha,
-                allowDirectionSwap: false
-              };
-            }
-            this.callbacks.onShowToast(`「${srcBranch}」与「${dstBranch}」已在同一提交 (${shortSha(srcSha)}) 上，无需合并或变基`);
-            return null;
-          }
-
-          const srcInDst = isCommitReachableFrom(srcSha, dstSha, byOid);
-          const dstInSrc = isCommitReachableFrom(dstSha, srcSha, byOid);
-
-          // 2. srcBranch is behind dstBranch (dstBranch already has all commits of srcBranch)
-          if (srcInDst) {
-            return {
-              title: `快进同步：${srcBranch} → ${dstBranch}`,
-              options: [
-                { op: "move_branch", label: `快进同步（把 ${srcBranch} 推进到 ${dstBranch}）`, badge: "Fast-Forward" }
-              ],
-              sourceBranch: srcBranch,
-              targetBranch: dstBranch,
-              targetSha: dstSha,
-              allowDirectionSwap: false
-            };
-          }
-
-          // 3. srcBranch is ahead of dstBranch (srcBranch already contains dstBranch, so Rebase is a no-op)
-          if (dstInSrc) {
-            return {
-              title: `合并分支：${srcBranch} → ${dstBranch}`,
-              options: [
-                { op: "merge", label: `Merge 合并 (${srcBranch} → ${dstBranch})`, badge: "同步到目标分支" },
-                { op: "move_branch", label: `移动指针 (把 ${srcBranch} 退回到 ${dstBranch})`, badge: "回退指针" }
-              ],
-              sourceBranch: srcBranch,
-              targetBranch: dstBranch,
-              targetSha: dstSha,
-              allowDirectionSwap: false
-            };
-          }
-
-          // 4. True divergent branches!
-          return {
-            title: `分支操作：${srcBranch} ⇄ ${dstBranch}`,
-            options: [
-              { op: "merge", label: `Merge 汇合 (${srcBranch} → ${dstBranch})`, badge: "保留双线汇合" },
-              { op: "rebase", label: `Rebase 变基 (${srcBranch} 接到 ${dstBranch} 后)`, badge: "变基为直线" },
-              { op: "move_branch", label: `移动指针 (把 ${srcBranch} 移到 ${dstBranch})`, badge: "git branch -f" }
-            ],
-            sourceBranch: srcBranch,
-            targetBranch: dstBranch,
-            targetSha: dstSha,
-            allowDirectionSwap: true
-          };
-        };
-
         if (session.hoverTargetBranch) {
           const dstBranch = session.hoverTargetBranch;
           const dstSha = session.hoverTargetOid || branchShaMap.get(dstBranch) || "";
-          const resolved = buildBranchPairOptions(dstBranch, dstSha);
+          const resolved = this.resolveBranchPairOptions(
+            srcBranch,
+            srcSha,
+            Boolean(session.isCurrent),
+            dstBranch,
+            dstSha,
+            byOid
+          );
           if (resolved) {
             this.openActionPreviewModal({ ...resolved, sourceSha: srcSha });
           }
         } else if (session.hoverTargetOid) {
           const dstSha = session.hoverTargetOid;
           if (dstSha === srcSha) return;
-          const matchingBranch = data.localBranches.find((b) => b.sha === dstSha && b.name !== srcBranch);
+          const matchingBranch =
+            data.localBranches.find((b) => b.sha === dstSha && b.name === data.currentBranch && b.name !== srcBranch) ||
+            data.localBranches.find((b) => b.sha === dstSha && b.name !== srcBranch);
           if (matchingBranch) {
-            const resolved = buildBranchPairOptions(matchingBranch.name, dstSha);
+            const resolved = this.resolveBranchPairOptions(
+              srcBranch,
+              srcSha,
+              Boolean(session.isCurrent),
+              matchingBranch.name,
+              dstSha,
+              byOid
+            );
             if (resolved) {
               this.openActionPreviewModal({ ...resolved, sourceSha: srcSha });
             }

@@ -1057,6 +1057,15 @@ function openBranchContextMenu(
   const refText = cleanRefText(rawRefText);
   if (!refText) return;
   const isSymbolicRemoteHead = isRemote && refText.endsWith("/HEAD");
+  const canMergeIntoCurrent =
+    !isRemote &&
+    !isTag &&
+    !localState?.detachedHead &&
+    Boolean(localState?.currentBranch) &&
+    refText !== localState.currentBranch &&
+    refText !== "HEAD" &&
+    localSubView === "canvas";
+
   showPositionedMenu(
     clientX,
     clientY,
@@ -1065,6 +1074,13 @@ function openBranchContextMenu(
        !isSymbolicRemoteHead
          ? `<button type="button" class="wb-ctx-item spring-btn" id="chip-checkout">
               <span>⚡ 检出 ${escapeHtml(refText)}</span>
+            </button>`
+         : ""
+     }
+     ${
+       canMergeIntoCurrent
+         ? `<button type="button" class="wb-ctx-item spring-btn" id="chip-merge-preview">
+              <span>🔀 合并 / 变基到 ${escapeHtml(localState.currentBranch)}…</span>
             </button>`
          : ""
      }
@@ -1083,6 +1099,10 @@ function openBranchContextMenu(
   ctxMenu.querySelector("#chip-checkout")?.addEventListener("click", () => {
     hideContextMenu();
     void runLocalGitAction("checkout", { target: refText, createTracking: isRemote });
+  });
+  ctxMenu.querySelector("#chip-merge-preview")?.addEventListener("click", () => {
+    hideContextMenu();
+    localCanvas.openBranchPairPreview(refText, localState.currentBranch);
   });
   ctxMenu.querySelector("#chip-new-br")?.addEventListener("click", () => {
     hideContextMenu();
