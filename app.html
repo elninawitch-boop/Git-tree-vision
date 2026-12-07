@@ -54,6 +54,10 @@
     <!-- Local Git Branch Pills & Operations Bar -->
     <div id="local-ops-bar" class="wb-ops-bar" hidden>
       <div class="wb-branch-zone">
+        <div class="wb-local-subtabs" role="tablist" aria-label="本地视图切换">
+          <button class="wb-subtab spring-btn active" data-local-view="graph" type="button">历史列表</button>
+          <button class="wb-subtab spring-btn" data-local-view="canvas" type="button">交互画布</button>
+        </div>
         <span class="wb-ops-label">分支:</span>
         <div id="branch-pills-strip" class="wb-branch-pills" role="group" aria-label="本地分支列表"></div>
         <button id="btn-remote-branches" class="wb-btn wb-btn-ghost spring-btn wb-branch-more" type="button" hidden>远程分支 ▾</button>
@@ -96,6 +100,9 @@
       <section id="local-graph-wrap" class="wb-graph-wrap" hidden>
         <web-git-graph id="local-git-graph" hosted theme="dark"></web-git-graph>
       </section>
+
+      <!-- Local Interactive Drag & Drop Canvas -->
+      <section id="local-canvas-wrap" class="wb-graph-wrap" hidden></section>
 
       <!-- Remote Swimlane Graph (<web-git-graph>) -->
       <section id="remote-graph-wrap" class="wb-graph-wrap" hidden>

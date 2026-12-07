@@ -14,6 +14,12 @@ import { z } from "zod";
 
 import "./styles.css";
 import {
+  InteractiveGitCanvas,
+  type CanvasActionPayload,
+  type CanvasData,
+  type CanvasInProgress
+} from "./canvas";
+import {
   escapeHtml,
   renderGitHubCommitsFeed,
   renderRichCommitDiff,
@@ -203,6 +209,7 @@ const toastBar = $("toast-bar");
 const wbStage = $("wb-stage");
 const localEmptyView = $("local-empty-view");
 const localGraphWrap = $("local-graph-wrap");
+const localCanvasWrap = $("local-canvas-wrap");
 const remoteGraphWrap = $("remote-graph-wrap");
 const remoteCommitsWrap = $("remote-commits-wrap");
 const remoteDiffWrap = $("remote-diff-wrap");
@@ -226,6 +233,7 @@ const modalBox = $("modal-box");
 let currentTheme: "dark" | "light" = "dark";
 let userOverrodeTheme = false;
 let activeMode: "local" | "remote" = "local";
+let localSubView: "graph" | "canvas" = "graph";
 let remoteSubView: "graph" | "commits" | "diff" = "graph";
 
 let localState: any = null;
@@ -267,6 +275,7 @@ function applyPureBlackOrWhiteTheme(theme: "dark" | "light"): void {
   }
   localGraphEl.theme = theme;
   remoteGraphEl.theme = theme;
+  localCanvas?.setThemeChanged();
   const toggleBtn = $("btn-toggle-bg");
   if (toggleBtn) {
     toggleBtn.textContent = theme === "dark" ? "☾ 纯黑" : "☀ 纯白";
@@ -309,8 +318,13 @@ function syncLayoutVisibility(): void {
 
     const isRepo = Boolean(localState?.isGitRepo);
     localOpsBar.hidden = !isRepo;
-    localGraphWrap.hidden = !isRepo;
+    localGraphWrap.hidden = !isRepo || localSubView !== "graph";
+    localCanvasWrap.hidden = !isRepo || localSubView !== "canvas";
     localEmptyView.hidden = isRepo;
+
+    document.querySelectorAll<HTMLButtonElement>(".wb-subtab[data-local-view]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.localView === localSubView);
+    });
 
     btnSelCheckout.hidden = !isRepo;
     btnSelBranch.hidden = !isRepo;
@@ -318,6 +332,7 @@ function syncLayoutVisibility(): void {
     localOpsBar.hidden = true;
     localEmptyView.hidden = true;
     localGraphWrap.hidden = true;
+    localCanvasWrap.hidden = true;
     remoteOpsBar.hidden = false;
 
     remoteDiffControls.hidden = remoteSubView !== "diff";
@@ -325,7 +340,7 @@ function syncLayoutVisibility(): void {
     remoteCommitsWrap.hidden = remoteSubView !== "commits";
     remoteDiffWrap.hidden = remoteSubView !== "diff";
 
-    document.querySelectorAll<HTMLButtonElement>(".wb-subtab").forEach((b) => {
+    document.querySelectorAll<HTMLButtonElement>(".wb-subtab[data-remote-view]").forEach((b) => {
       b.classList.toggle("active", b.dataset.remoteView === remoteSubView);
     });
 
@@ -428,6 +443,76 @@ function renderLocalState(local: any, mountGraphIfChanged = true): void {
       localGraphEl.refresh();
     }
   }
+  if (activeMode === "local" && localSubView === "canvas" && local.repoId) {
+    void loadLocalCanvasData();
+  }
+}
+
+const localCanvas = new InteractiveGitCanvas(localCanvasWrap, {
+  onSelectCommit: (commit) => {
+    selectedCommit = {
+      oid: commit.oid,
+      parents: commit.parents,
+      message: commit.subject,
+      kind: "commit",
+      author: { name: commit.authorName, email: commit.authorEmail },
+      authoredAt: commit.authoredAt,
+      committedAt: commit.committedAt
+    };
+    selSha.textContent = shortSha(commit.oid);
+    selTitle.textContent = commit.subject || "(无提交说明)";
+    btnSelContext.hidden = !canUpdateContext;
+    btnSelAsk.hidden = !canSendMessage;
+    selectionFooter.hidden = false;
+  },
+  onExecuteAction: async (payload: CanvasActionPayload) => {
+    const { action, ...rest } = payload;
+    await runLocalGitAction(action, rest);
+  },
+  onOpenNewBranchModal: (startPoint) => {
+    openNewBranchModal(startPoint);
+  },
+  onAskAiConflict: (inProgress: CanvasInProgress) => {
+    const files = inProgress.conflictedFiles.join(", ") || "(请在工作区检查冲突状态)";
+    if (canSendMessage) {
+      void app.sendMessage({
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: `我在仓库 ${localState?.resolvedPath || ""} 执行 ${inProgress.kind || "git"} 时遇到了代码冲突，冲突文件：${files}。请帮我查看并解决这些冲突，完成后我再点击「继续完成」。`
+          }
+        ]
+      });
+    } else {
+      showToast(`请先在编辑器解决冲突文件：${files}，再点「继续完成」`, true);
+    }
+  },
+  onShowBranchMenu: (branchName, clientX, clientY) => {
+    openBranchContextMenu(branchName, false, false, clientX, clientY);
+  },
+  onOpenModal: (html, bind) => {
+    modalBackdrop.hidden = false;
+    modalBox.className = "wb-modal";
+    modalBox.innerHTML = html;
+    bind(modalBox, closeModal);
+  },
+  onShowToast: showToast
+});
+
+async function loadLocalCanvasData(): Promise<void> {
+  if (!localState?.isGitRepo || !localState?.repoId) return;
+  try {
+    const res = await callServer<{ data: CanvasData }>("app_local_graph_op", {
+      op: "canvas_data",
+      repositoryId: localState.repoId,
+      repoPath: localState.resolvedPath,
+      limit: 26
+    });
+    localCanvas.setData(res.data);
+  } catch (err: any) {
+    showToast(err?.message || String(err), true);
+  }
 }
 
 function renderNonGitEmptyState(local: any): void {
@@ -515,6 +600,13 @@ async function runLocalGitAction(
     | "checkout"
     | "create_branch"
     | "delete_branch"
+    | "move_branch"
+    | "merge"
+    | "rebase"
+    | "cherry_pick"
+    | "abort_in_progress"
+    | "continue_in_progress"
+    | "undo_canvas_action"
     | "fetch"
     | "pull"
     | "stash_push"
@@ -523,6 +615,8 @@ async function runLocalGitAction(
   opts: {
     target?: string;
     startPoint?: string;
+    intoBranch?: string;
+    noFf?: boolean;
     createTracking?: boolean;
     force?: boolean;
     message?: string;
@@ -534,7 +628,8 @@ async function runLocalGitAction(
   const sanitizedOpts = {
     ...opts,
     ...(opts.target !== undefined ? { target: cleanRefText(opts.target) } : {}),
-    ...(opts.startPoint !== undefined ? { startPoint: cleanRefText(opts.startPoint) } : {})
+    ...(opts.startPoint !== undefined ? { startPoint: cleanRefText(opts.startPoint) } : {}),
+    ...(opts.intoBranch !== undefined ? { intoBranch: cleanRefText(opts.intoBranch) } : {})
   };
   try {
     const res = await callServer("app_git_action", {
@@ -543,9 +638,11 @@ async function runLocalGitAction(
       ...sanitizedOpts
     });
     if (res.recentPaths) populateRecentPaths(res.recentPaths);
-    renderLocalState(res.local, true);
+    if (res.local) {
+      renderLocalState(res.local, true);
+    }
     triggerStageRecoil(wbStage);
-    showToast(res.message || "操作已完成");
+    showToast(res.message || "操作已完成", Boolean(res.conflict));
   } catch (err: any) {
     showToast(err?.message || String(err), true);
   }
@@ -950,49 +1047,59 @@ btnRemoteBranches.addEventListener("click", (e) => {
   });
 });
 
+function openBranchContextMenu(
+  rawRefText: string,
+  isRemote: boolean,
+  isTag: boolean,
+  clientX: number,
+  clientY: number
+): void {
+  const refText = cleanRefText(rawRefText);
+  if (!refText) return;
+  const isSymbolicRemoteHead = isRemote && refText.endsWith("/HEAD");
+  showPositionedMenu(
+    clientX,
+    clientY,
+    `<div class="wb-ctx-header">${isTag ? "标签 Tag" : isRemote ? "远程分支" : "本地分支"} · ${escapeHtml(refText)}</div>
+     ${
+       !isSymbolicRemoteHead
+         ? `<button type="button" class="wb-ctx-item spring-btn" id="chip-checkout">
+              <span>⚡ 检出 ${escapeHtml(refText)}</span>
+            </button>`
+         : ""
+     }
+     <button type="button" class="wb-ctx-item spring-btn" id="chip-new-br">
+       <span>＋ 基于 ${escapeHtml(refText)} 新建分支…</span>
+     </button>
+     ${
+       !isRemote && !isTag && refText !== localState?.currentBranch && refText !== "HEAD"
+         ? `<div class="wb-ctx-sep"></div>
+            <button type="button" class="wb-ctx-item danger spring-btn" id="chip-del-br">
+              <span>删除本地分支 ${escapeHtml(refText)}</span>
+            </button>`
+         : ""
+     }`
+  );
+  ctxMenu.querySelector("#chip-checkout")?.addEventListener("click", () => {
+    hideContextMenu();
+    void runLocalGitAction("checkout", { target: refText, createTracking: isRemote });
+  });
+  ctxMenu.querySelector("#chip-new-br")?.addEventListener("click", () => {
+    hideContextMenu();
+    openNewBranchModal(refText);
+  });
+  ctxMenu.querySelector("#chip-del-br")?.addEventListener("click", () => {
+    hideContextMenu();
+    void runLocalGitAction("delete_branch", { target: refText });
+  });
+}
+
 function bindGraphEvents(graphEl: WebGitGraphElement, isLocal: boolean): void {
   instrumentWebGitGraphShadow(
     graphEl,
     isLocal
-      ? ({ refText: rawRefText, isRemote, isTag, clientX, clientY }) => {
-          const refText = cleanRefText(rawRefText);
-          if (!refText) return;
-          const isSymbolicRemoteHead = isRemote && refText.endsWith("/HEAD");
-          showPositionedMenu(
-            clientX,
-            clientY,
-            `<div class="wb-ctx-header">${isTag ? "标签 Tag" : isRemote ? "远程分支" : "本地分支"} · ${escapeHtml(refText)}</div>
-             ${
-               !isSymbolicRemoteHead
-                 ? `<button type="button" class="wb-ctx-item spring-btn" id="chip-checkout">
-                      <span>⚡ 检出 ${escapeHtml(refText)}</span>
-                    </button>`
-                 : ""
-             }
-             <button type="button" class="wb-ctx-item spring-btn" id="chip-new-br">
-               <span>＋ 基于 ${escapeHtml(refText)} 新建分支…</span>
-             </button>
-             ${
-               !isRemote && !isTag && refText !== localState?.currentBranch && refText !== "HEAD"
-                 ? `<div class="wb-ctx-sep"></div>
-                    <button type="button" class="wb-ctx-item danger spring-btn" id="chip-del-br">
-                      <span>删除本地分支 ${escapeHtml(refText)}</span>
-                    </button>`
-                 : ""
-             }`
-          );
-          ctxMenu.querySelector("#chip-checkout")?.addEventListener("click", () => {
-            hideContextMenu();
-            void runLocalGitAction("checkout", { target: refText, createTracking: isRemote });
-          });
-          ctxMenu.querySelector("#chip-new-br")?.addEventListener("click", () => {
-            hideContextMenu();
-            openNewBranchModal(refText);
-          });
-          ctxMenu.querySelector("#chip-del-br")?.addEventListener("click", () => {
-            hideContextMenu();
-            void runLocalGitAction("delete_branch", { target: refText });
-          });
+      ? ({ refText, isRemote, isTag, clientX, clientY }) => {
+          openBranchContextMenu(refText, isRemote, isTag, clientX, clientY);
         }
       : undefined
   );
@@ -1256,7 +1363,22 @@ btnStashPop.addEventListener("click", () => void runLocalGitAction("stash_pop"))
 btnGitFetch.addEventListener("click", () => void runLocalGitAction("fetch"));
 btnGitPull.addEventListener("click", () => void runLocalGitAction("pull"));
 
-document.querySelectorAll<HTMLButtonElement>(".wb-subtab").forEach((btn) => {
+document.querySelectorAll<HTMLButtonElement>(".wb-subtab[data-local-view]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const view = btn.dataset.localView as "graph" | "canvas" | undefined;
+    if (!view || view === localSubView) return;
+    localSubView = view;
+    syncLayoutVisibility();
+    triggerStageRecoil(wbStage);
+    if (view === "canvas") {
+      void loadLocalCanvasData();
+    } else if (localGraphEl.provider) {
+      localGraphEl.refresh();
+    }
+  });
+});
+
+document.querySelectorAll<HTMLButtonElement>(".wb-subtab[data-remote-view]").forEach((btn) => {
   btn.addEventListener("click", () => {
     const view = btn.dataset.remoteView as "graph" | "commits" | "diff" | undefined;
     if (!view || view === remoteSubView) return;
