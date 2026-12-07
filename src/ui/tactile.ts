@@ -295,6 +295,10 @@ export function instrumentWebGitGraphShadow(
       --wgg-selected: #e8f0fe !important;
       border: 0 !important;
     }
+    .toolbar {
+      flex-wrap: wrap;
+      gap: 6px 10px !important;
+    }
     .ref {
       cursor: pointer !important;
       border-radius: 999px !important;
@@ -311,6 +315,24 @@ export function instrumentWebGitGraphShadow(
       border-radius: 6px !important;
       transform-origin: center center;
       will-change: transform;
+    }
+    @container wgg (max-width: 760px) {
+      .toolbar {
+        gap: 6px !important;
+        padding: 6px 8px !important;
+      }
+      .branch-control {
+        min-width: 0 !important;
+      }
+      .tools {
+        flex: none;
+      }
+      .header > .col-date,
+      .header > .col-author,
+      .row > .date,
+      .row > .author {
+        display: none !important;
+      }
     }
   `;
   shadow.appendChild(style);
@@ -346,10 +368,12 @@ export function instrumentWebGitGraphShadow(
       if (!chip) return;
       if (chip.classList.contains("stash")) return;
       e.stopPropagation();
-      const rawText = (chip.textContent || "").trim();
-      if (!rawText) return;
+      const titleText = (chip.getAttribute("title") || "").trim();
+      const fallbackText = (chip.textContent || "").replace(/^[◇≋↗⑂]\s*/u, "").trim();
+      const refText = titleText || fallbackText;
+      if (!refText) return;
       onBranchChipClick({
-        refText: rawText,
+        refText,
         isRemote: chip.classList.contains("remote"),
         isTag: chip.classList.contains("tag"),
         clientX: e.clientX,

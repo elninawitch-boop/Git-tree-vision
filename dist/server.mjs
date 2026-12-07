@@ -30553,7 +30553,8 @@ function buildInitialBundle(overrides) {
       initialRemoteSubView: overrides?.remoteSubView || "graph",
       initialRef: overrides?.ref,
       initialBase: overrides?.base,
-      initialHead: overrides?.head
+      initialHead: overrides?.head,
+      generatedAt: Date.now()
     };
   };
 }
@@ -30710,6 +30711,7 @@ K3(
     inputSchema: {
       op: external_exports.enum(["capabilities", "history", "details", "compare", "diff", "rich_diff"]),
       repositoryId: external_exports.string(),
+      repoPath: external_exports.string().optional(),
       query: external_exports.any().optional(),
       revision: external_exports.any().optional(),
       base: external_exports.any().optional(),
@@ -30720,6 +30722,9 @@ K3(
     _meta: APP_ONLY_META
   },
   async (args) => {
+    if (!state.repoIdMap[args.repositoryId] && args.repoPath?.trim()) {
+      await inspectLocalPath(args.repoPath.trim());
+    }
     let result;
     switch (args.op) {
       case "capabilities":
@@ -30807,35 +30812,41 @@ K3(
       throw new Error(`\u76EE\u6807\u76EE\u5F55\u4E0D\u662F Git \u4ED3\u5E93: ${resolvedDir}`);
     }
     const repoRoot = inspectionBefore.resolvedPath;
+    const cleanRefArg = (val) => (val || "").replace(/^[◇≋↗⑂]\s*/u, "").trim();
+    const formatCheckoutSummary = (branchLabel, stdoutText) => {
+      const dirtyCount = stdoutText.split(/\r?\n/).filter((line) => /^[MADRCU]\t/.test(line)).length;
+      return dirtyCount > 0 ? `\u5DF2\u5207\u6362\u5230 ${branchLabel}\uFF08\u4FDD\u7559 ${dirtyCount} \u4E2A\u672A\u63D0\u4EA4\u6539\u52A8\uFF09` : `\u5DF2\u5207\u6362\u5230 ${branchLabel}`;
+    };
     switch (args.action) {
       case "checkout": {
-        const target = (args.target || "").trim();
+        const target = cleanRefArg(args.target);
         if (!target) throw new Error("\u672A\u6307\u5B9A\u8981\u5207\u6362\u7684\u5206\u652F\u6216\u63D0\u4EA4");
         if (args.createTracking && target.includes("/")) {
           const localName = target.split("/").slice(1).join("/");
           const existsLocal = inspectionBefore.localBranches?.some((b) => b.name === localName);
           const res = existsLocal ? await runGit(repoRoot, ["checkout", localName]) : await runGit(repoRoot, ["checkout", "--track", target]);
-          outputMsg = (res.stdout || res.stderr).trim() || `\u5DF2\u5207\u6362\u5230\u5206\u652F ${localName}`;
+          outputMsg = formatCheckoutSummary(`\u5206\u652F ${localName}`, res.stdout);
         } else {
           const res = await runGit(repoRoot, ["checkout", target]);
-          outputMsg = (res.stdout || res.stderr).trim() || `\u5DF2\u5207\u6362\u5230 ${target}`;
+          outputMsg = formatCheckoutSummary(target, res.stdout);
         }
         break;
       }
       case "create_branch": {
-        const branchName = (args.target || "").trim();
+        const branchName = cleanRefArg(args.target);
         if (!branchName) throw new Error("\u8BF7\u8F93\u5165\u65B0\u5206\u652F\u540D\u79F0");
         await runGit(repoRoot, ["check-ref-format", "--branch", branchName]);
         const cmdArgs = ["checkout", "-b", branchName];
-        if (args.startPoint && args.startPoint.trim()) {
-          cmdArgs.push(args.startPoint.trim());
+        const sp = cleanRefArg(args.startPoint);
+        if (sp) {
+          cmdArgs.push(sp);
         }
-        const res = await runGit(repoRoot, cmdArgs);
-        outputMsg = (res.stdout || res.stderr).trim() || `\u5DF2\u521B\u5EFA\u5E76\u5207\u6362\u5230\u5206\u652F ${branchName}`;
+        await runGit(repoRoot, cmdArgs);
+        outputMsg = `\u5DF2\u521B\u5EFA\u5E76\u5207\u6362\u5230\u5206\u652F ${branchName}`;
         break;
       }
       case "delete_branch": {
-        const branchName = (args.target || "").trim();
+        const branchName = cleanRefArg(args.target);
         if (!branchName) throw new Error("\u672A\u6307\u5B9A\u8981\u5220\u9664\u7684\u5206\u652F");
         if (branchName === inspectionBefore.currentBranch) {
           throw new Error("\u4E0D\u80FD\u5220\u9664\u5F53\u524D\u6B63\u68C0\u51FA\u7684\u5206\u652F\uFF0C\u8BF7\u5148\u5207\u6362\u5230\u5176\u4ED6\u5206\u652F");

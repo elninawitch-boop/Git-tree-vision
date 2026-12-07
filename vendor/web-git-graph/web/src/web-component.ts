@@ -371,7 +371,7 @@ select, .icon-button {
   .spacer {
     min-width: max(100%, calc(var(--wgg-graph-width) + 160px + var(--wgg-commit-width)));
   }
-  .col-date, .col-author, .date, .author { display: none; }
+  .header > .col-date, .header > .col-author, .col-date, .col-author, .date, .author { display: none; }
   .inline-details { flex-direction: column; padding-left: 12px; }
   .details-files { border-left: 0; border-top: 1px solid var(--wgg-line); }
 }
@@ -1947,8 +1947,9 @@ export class WebGitGraphElement extends HTMLElementBase {
         }
       : undefined;
     // A preserving reload keeps the current rows on screen while it runs, so
-    // the graph does not blank out and reappear.
-    this.#loading = !append && !preserveView;
+    // the graph does not blank out and reappear. If there are no rows yet, keep
+    // the loading skeleton visible so an overlapping refresh never flashes "empty".
+    this.#loading = !append && (!preserveView || this.#page.commits.length === 0);
     this.#loadingMore = append;
     this.#error = undefined;
     // Hosts read aria-busy to know when the first history has landed — the
@@ -1964,6 +1965,7 @@ export class WebGitGraphElement extends HTMLElementBase {
         includeWorkingTree: true,
         signal: abort.signal
       });
+      if (abort.signal.aborted) return;
       if (append) this.appendPage(page);
       else {
         this.setData(page);
@@ -1973,11 +1975,14 @@ export class WebGitGraphElement extends HTMLElementBase {
       if (abort.signal.aborted) return;
       this.#emitError(error);
     } finally {
-      this.#loading = false;
-      this.#loadingMore = false;
-      // A load that has been superseded must not report the newer one as done.
-      if (this.#abort === abort) this.setAttribute("aria-busy", "false");
-      this.#renderWindow();
+      // An aborted load superseded by a newer request must not clear loading state
+      // or render a premature empty placeholder over the active request.
+      if (this.#abort === abort) {
+        this.#loading = false;
+        this.#loadingMore = false;
+        this.setAttribute("aria-busy", "false");
+        this.#renderWindow();
+      }
     }
   }
 

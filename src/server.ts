@@ -658,7 +658,8 @@ function buildInitialBundle(overrides?: {
       initialRemoteSubView: overrides?.remoteSubView || "graph",
       initialRef: overrides?.ref,
       initialBase: overrides?.base,
-      initialHead: overrides?.head
+      initialHead: overrides?.head,
+      generatedAt: Date.now()
     };
   };
 }
@@ -836,6 +837,7 @@ registerAppTool(
     inputSchema: {
       op: z.enum(["capabilities", "history", "details", "compare", "diff", "rich_diff"]),
       repositoryId: z.string(),
+      repoPath: z.string().optional(),
       query: z.any().optional(),
       revision: z.any().optional(),
       base: z.any().optional(),
@@ -846,6 +848,9 @@ registerAppTool(
     _meta: APP_ONLY_META
   },
   async (args) => {
+    if (!state.repoIdMap[args.repositoryId] && args.repoPath?.trim()) {
+      await inspectLocalPath(args.repoPath.trim());
+    }
     let result: unknown;
     switch (args.op) {
       case "capabilities":
@@ -937,9 +942,19 @@ registerAppTool(
     }
     const repoRoot = inspectionBefore.resolvedPath;
 
+    const cleanRefArg = (val?: string) => (val || "").replace(/^[◇≋↗⑂]\s*/u, "").trim();
+    const formatCheckoutSummary = (branchLabel: string, stdoutText: string) => {
+      const dirtyCount = stdoutText
+        .split(/\r?\n/)
+        .filter((line) => /^[MADRCU]\t/.test(line)).length;
+      return dirtyCount > 0
+        ? `已切换到 ${branchLabel}（保留 ${dirtyCount} 个未提交改动）`
+        : `已切换到 ${branchLabel}`;
+    };
+
     switch (args.action) {
       case "checkout": {
-        const target = (args.target || "").trim();
+        const target = cleanRefArg(args.target);
         if (!target) throw new Error("未指定要切换的分支或提交");
         if (args.createTracking && target.includes("/")) {
           const localName = target.split("/").slice(1).join("/");
@@ -947,27 +962,28 @@ registerAppTool(
           const res = existsLocal
             ? await runGit(repoRoot, ["checkout", localName])
             : await runGit(repoRoot, ["checkout", "--track", target]);
-          outputMsg = (res.stdout || res.stderr).trim() || `已切换到分支 ${localName}`;
+          outputMsg = formatCheckoutSummary(`分支 ${localName}`, res.stdout);
         } else {
           const res = await runGit(repoRoot, ["checkout", target]);
-          outputMsg = (res.stdout || res.stderr).trim() || `已切换到 ${target}`;
+          outputMsg = formatCheckoutSummary(target, res.stdout);
         }
         break;
       }
       case "create_branch": {
-        const branchName = (args.target || "").trim();
+        const branchName = cleanRefArg(args.target);
         if (!branchName) throw new Error("请输入新分支名称");
         await runGit(repoRoot, ["check-ref-format", "--branch", branchName]);
         const cmdArgs = ["checkout", "-b", branchName];
-        if (args.startPoint && args.startPoint.trim()) {
-          cmdArgs.push(args.startPoint.trim());
+        const sp = cleanRefArg(args.startPoint);
+        if (sp) {
+          cmdArgs.push(sp);
         }
-        const res = await runGit(repoRoot, cmdArgs);
-        outputMsg = (res.stdout || res.stderr).trim() || `已创建并切换到分支 ${branchName}`;
+        await runGit(repoRoot, cmdArgs);
+        outputMsg = `已创建并切换到分支 ${branchName}`;
         break;
       }
       case "delete_branch": {
-        const branchName = (args.target || "").trim();
+        const branchName = cleanRefArg(args.target);
         if (!branchName) throw new Error("未指定要删除的分支");
         if (branchName === inspectionBefore.currentBranch) {
           throw new Error("不能删除当前正检出的分支，请先切换到其他分支");

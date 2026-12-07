@@ -49,47 +49,47 @@ async function callServer<T = any>(name: string, args: Record<string, unknown> =
   return (res.structuredContent ?? {}) as T;
 }
 
+function cleanRefText(value?: string): string {
+  return (value || "").replace(/^[◇≋↗⑂]\s*/u, "").trim();
+}
+
 /* ==========================================================
    CUSTOM <web-git-graph> PROVIDERS OVER MCP TOOLS
    ========================================================== */
 class McpLocalGitGraphProvider implements GitGraphProvider {
-  constructor(private readonly repositoryId: string) {}
+  constructor(
+    private readonly repositoryId: string,
+    private readonly repoPath?: string
+  ) {}
 
-  async getCapabilities(): Promise<GitGraphCapabilities> {
-    const res = await callServer<{ data: GitGraphCapabilities }>("app_local_graph_op", {
-      op: "capabilities",
-      repositoryId: this.repositoryId
+  private async callOp<T>(
+    op: "capabilities" | "history" | "details" | "compare" | "diff",
+    extra: Record<string, unknown> = {}
+  ): Promise<T> {
+    const res = await callServer<{ data: T }>("app_local_graph_op", {
+      op,
+      repositoryId: this.repositoryId,
+      ...(this.repoPath ? { repoPath: this.repoPath } : {}),
+      ...extra
     });
     return res.data;
+  }
+
+  async getCapabilities(): Promise<GitGraphCapabilities> {
+    return this.callOp<GitGraphCapabilities>("capabilities");
   }
 
   async getHistory(request?: GitGraphHistoryRequest): Promise<GitGraphPage> {
     const { signal: _sig, ...serializable } = request ?? {};
-    const res = await callServer<{ data: GitGraphPage }>("app_local_graph_op", {
-      op: "history",
-      repositoryId: this.repositoryId,
-      query: serializable
-    });
-    return res.data;
+    return this.callOp<GitGraphPage>("history", { query: serializable });
   }
 
   async getCommitDetails(_repoId: string | undefined, revision: GitGraphRevision): Promise<GitGraphCommitDetails> {
-    const res = await callServer<{ data: GitGraphCommitDetails }>("app_local_graph_op", {
-      op: "details",
-      repositoryId: this.repositoryId,
-      revision
-    });
-    return res.data;
+    return this.callOp<GitGraphCommitDetails>("details", { revision });
   }
 
   async compare(_repoId: string | undefined, base: GitGraphRevision, head: GitGraphRevision): Promise<GitGraphComparison> {
-    const res = await callServer<{ data: GitGraphComparison }>("app_local_graph_op", {
-      op: "compare",
-      repositoryId: this.repositoryId,
-      base,
-      head
-    });
-    return res.data;
+    return this.callOp<GitGraphComparison>("compare", { base, head });
   }
 
   async getFileDiff(
@@ -99,15 +99,7 @@ class McpLocalGitGraphProvider implements GitGraphProvider {
     path: string,
     context?: number
   ): Promise<GitGraphFileDiff> {
-    const res = await callServer<{ data: GitGraphFileDiff }>("app_local_graph_op", {
-      op: "diff",
-      repositoryId: this.repositoryId,
-      base,
-      head,
-      path,
-      context
-    });
-    return res.data;
+    return this.callOp<GitGraphFileDiff>("diff", { base, head, path, context });
   }
 }
 
@@ -429,9 +421,9 @@ function renderLocalState(local: any, mountGraphIfChanged = true): void {
   syncLayoutVisibility();
 
   if (mountGraphIfChanged && local.repoId) {
-    if (currentLocalRepoId !== local.repoId) {
+    if (currentLocalRepoId !== local.repoId || !localGraphEl.provider) {
       currentLocalRepoId = local.repoId;
-      localGraphEl.provider = new McpLocalGitGraphProvider(local.repoId);
+      localGraphEl.provider = new McpLocalGitGraphProvider(local.repoId, local.resolvedPath);
     } else {
       localGraphEl.refresh();
     }
@@ -501,7 +493,7 @@ function renderNonGitEmptyState(local: any): void {
   });
 }
 
-async function selectLocalPath(targetPath: string): Promise<void> {
+async function selectLocalPath(targetPath: string, withRecoil = true): Promise<void> {
   const trimmed = targetPath.trim();
   if (!trimmed) return;
   try {
@@ -512,7 +504,7 @@ async function selectLocalPath(targetPath: string): Promise<void> {
     selectedCommit = null;
     selectionFooter.hidden = true;
     renderLocalState(res.local, true);
-    triggerStageRecoil(wbStage);
+    if (withRecoil) triggerStageRecoil(wbStage);
   } catch (err: any) {
     showToast(err?.message || String(err), true);
   }
@@ -539,17 +531,19 @@ async function runLocalGitAction(
 ): Promise<void> {
   const repoPath = explicitPath || localState?.resolvedPath;
   if (!repoPath) return;
+  const sanitizedOpts = {
+    ...opts,
+    ...(opts.target !== undefined ? { target: cleanRefText(opts.target) } : {}),
+    ...(opts.startPoint !== undefined ? { startPoint: cleanRefText(opts.startPoint) } : {})
+  };
   try {
     const res = await callServer("app_git_action", {
       path: repoPath,
       action,
-      ...opts
+      ...sanitizedOpts
     });
     if (res.recentPaths) populateRecentPaths(res.recentPaths);
-    renderLocalState(res.local, action === "init");
-    if (action !== "init" && res.local?.isGitRepo) {
-      localGraphEl.refresh();
-    }
+    renderLocalState(res.local, true);
     triggerStageRecoil(wbStage);
     showToast(res.message || "操作已完成");
   } catch (err: any) {
@@ -643,7 +637,29 @@ async function switchMode(mode: "local" | "remote", triggerLoad = true): Promise
   selectionFooter.hidden = true;
   syncLayoutVisibility();
   triggerStageRecoil(wbStage);
-  if (mode === "remote" && triggerLoad) {
+  if (mode === "local") {
+    if (
+      localState?.isGitRepo &&
+      localState?.repoId &&
+      (!localGraphEl.provider || currentLocalRepoId !== localState.repoId)
+    ) {
+      currentLocalRepoId = localState.repoId;
+      localGraphEl.provider = new McpLocalGitGraphProvider(localState.repoId, localState.resolvedPath);
+    }
+    if (triggerLoad) {
+      const targetPath = localState?.resolvedPath || localPathInput.value.trim();
+      if (targetPath) {
+        await selectLocalPath(targetPath, false);
+      } else {
+        try {
+          const stateRes = await callServer("app_get_state", {});
+          hydrateBundle(stateRes);
+        } catch (err: any) {
+          showToast(err?.message || String(err), true);
+        }
+      }
+    }
+  } else if (mode === "remote" && triggerLoad) {
     await loadRemoteView(false);
   }
 }
@@ -768,6 +784,7 @@ async function openFolderBrowserModal(startPath?: string): Promise<void> {
 }
 
 function openNewBranchModal(startPoint?: string): void {
+  const cleanStart = cleanRefText(startPoint);
   modalBackdrop.hidden = false;
   modalBox.className = "wb-modal";
   modalBox.innerHTML = `
@@ -782,7 +799,7 @@ function openNewBranchModal(startPoint?: string): void {
       </label>
       <label style="display:grid;gap:4px;">
         <span style="font-weight:600;">起点提交 / 分支 (可选，默认当前 HEAD)</span>
-        <input id="nb-start" class="wb-input" type="text" value="${escapeHtml(startPoint || "")}" placeholder="默认当前 HEAD (${escapeHtml(localState?.currentBranch || "")})" />
+        <input id="nb-start" class="wb-input" type="text" value="${escapeHtml(cleanStart)}" placeholder="默认当前 HEAD (${escapeHtml(localState?.currentBranch || "")})" />
       </label>
     </div>
     <div class="wb-modal-footer">
@@ -796,12 +813,12 @@ function openNewBranchModal(startPoint?: string): void {
   setTimeout(() => nameInput.focus(), 30);
 
   const submit = () => {
-    const target = nameInput.value.trim();
+    const target = cleanRefText(nameInput.value);
     if (!target) {
       showToast("请输入分支名称", true);
       return;
     }
-    const sp = startInput.value.trim();
+    const sp = cleanRefText(startInput.value);
     closeModal();
     void runLocalGitAction("create_branch", { target, ...(sp ? { startPoint: sp } : {}) });
   };
@@ -833,6 +850,7 @@ async function openLocalRichDiffModal(headOid: string, baseOid?: string): Promis
     const res = await callServer("app_local_graph_op", {
       op: "rich_diff",
       repositoryId: currentLocalRepoId,
+      ...(localState?.resolvedPath ? { repoPath: localState.resolvedPath } : {}),
       base: baseOid,
       head: headOid
     });
@@ -936,14 +954,21 @@ function bindGraphEvents(graphEl: WebGitGraphElement, isLocal: boolean): void {
   instrumentWebGitGraphShadow(
     graphEl,
     isLocal
-      ? ({ refText, isRemote, isTag, clientX, clientY }) => {
+      ? ({ refText: rawRefText, isRemote, isTag, clientX, clientY }) => {
+          const refText = cleanRefText(rawRefText);
+          if (!refText) return;
+          const isSymbolicRemoteHead = isRemote && refText.endsWith("/HEAD");
           showPositionedMenu(
             clientX,
             clientY,
             `<div class="wb-ctx-header">${isTag ? "标签 Tag" : isRemote ? "远程分支" : "本地分支"} · ${escapeHtml(refText)}</div>
-             <button type="button" class="wb-ctx-item spring-btn" id="chip-checkout">
-               <span>⚡ 检出 ${escapeHtml(refText)}</span>
-             </button>
+             ${
+               !isSymbolicRemoteHead
+                 ? `<button type="button" class="wb-ctx-item spring-btn" id="chip-checkout">
+                      <span>⚡ 检出 ${escapeHtml(refText)}</span>
+                    </button>`
+                 : ""
+             }
              <button type="button" class="wb-ctx-item spring-btn" id="chip-new-br">
                <span>＋ 基于 ${escapeHtml(refText)} 新建分支…</span>
              </button>
@@ -971,6 +996,21 @@ function bindGraphEvents(graphEl: WebGitGraphElement, isLocal: boolean): void {
         }
       : undefined
   );
+
+  if (isLocal) {
+    graphEl.addEventListener("gitgraph-refresh", () => {
+      const targetPath = localState?.resolvedPath;
+      if (!targetPath) return;
+      void callServer("app_select_local_repo", { path: targetPath })
+        .then((res) => {
+          if (res.recentPaths) populateRecentPaths(res.recentPaths);
+          if (res.local) renderLocalState(res.local, false);
+        })
+        .catch(() => {
+          // ignore silent header refresh errors
+        });
+    });
+  }
 
   graphEl.addEventListener("gitgraph-commit-select", (ev) => {
     const commit = ev.detail.commit;
@@ -1152,7 +1192,7 @@ installDocumentSpringDelegation();
 bindGraphEvents(localGraphEl, true);
 bindGraphEvents(remoteGraphEl, false);
 
-tabLocal.addEventListener("click", () => void switchMode("local", false));
+tabLocal.addEventListener("click", () => void switchMode("local", true));
 tabRemote.addEventListener("click", () => void switchMode("remote", true));
 
 $("btn-go-local").addEventListener("click", () => void selectLocalPath(localPathInput.value));
@@ -1295,6 +1335,20 @@ function hydrateBundle(bundle: any): void {
   syncLayoutVisibility();
   if (activeMode === "remote") {
     void loadRemoteView(false);
+  } else if (
+    bundle.local?.resolvedPath &&
+    (typeof bundle.generatedAt !== "number" || Date.now() - bundle.generatedAt > 5000)
+  ) {
+    // Replayed historical tool results from prior sessions may have stale branch pills;
+    // quietly refresh branch metadata without re-triggering a duplicate graph load.
+    void callServer("app_select_local_repo", { path: bundle.local.resolvedPath })
+      .then((res) => {
+        if (res.recentPaths) populateRecentPaths(res.recentPaths);
+        if (res.local && activeMode === "local") renderLocalState(res.local, false);
+      })
+      .catch(() => {
+        // ignore silent metadata refresh error
+      });
   }
 }
 
