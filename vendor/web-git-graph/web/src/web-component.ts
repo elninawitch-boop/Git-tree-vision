@@ -372,8 +372,9 @@ select, .icon-button {
     min-width: max(100%, calc(var(--wgg-graph-width) + 160px + var(--wgg-commit-width)));
   }
   .header > .col-date, .header > .col-author, .col-date, .col-author, .date, .author { display: none; }
-  .inline-details { flex-direction: column; padding-left: 12px; }
-  .details-files { border-left: 0; border-top: 1px solid var(--wgg-line); }
+  .inline-details { flex-direction: column; padding-left: var(--wgg-graph-width); }
+  .details-summary { flex: 0 0 auto; max-height: 68%; padding: 8px 28px 10px 10px; }
+  .details-files { flex: 1 1 auto; min-height: 0; border-left: 0; border-top: 1px solid var(--wgg-line); padding: 6px 12px 8px 10px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0.001ms !important; animation-duration: 0.001ms !important; }
@@ -539,7 +540,7 @@ export class WebGitGraphElement extends HTMLElementBase {
   #abort?: AbortController;
   #rowHeight = 24;
   #overscan = 8;
-  #detailsHeight = 240;
+  #detailsHeight = 272;
   #showRemoteRefs = true;
   #root: ShadowRoot;
 
