@@ -326,6 +326,27 @@ function isCommitReachableFrom(
   return false;
 }
 
+function previewBranchPillSvg(
+  cx: number,
+  cy: number,
+  label: string,
+  borderColor: string,
+  isAccent = false
+): string {
+  const safe = escapeHtml(label);
+  const approxWidth = Math.max(54, Math.min(136, label.length * 7.5 + 22));
+  const x = cx - approxWidth / 2;
+  const y = cy - 11;
+  return `
+    <g>
+      <rect x="${x}" y="${y}" width="${approxWidth}" height="22" rx="11"
+        fill="${isAccent ? borderColor : "var(--wb-bg)"}"
+        stroke="${borderColor}" stroke-width="1.8" />
+      <text x="${cx}" y="${cy + 4}" text-anchor="middle"
+        class="ic-pv-pill" style="fill:${isAccent ? "#ffffff" : "var(--wb-text)"};">${safe}</text>
+    </g>`;
+}
+
 type PreviewOperation = "merge" | "rebase" | "move_branch" | "checkout" | "cherry_pick";
 
 interface PreviewOption {
@@ -836,10 +857,14 @@ export class InteractiveGitCanvas {
           this.callbacks.onShowToast(`分支「${destBranch}」已经包含提交 ${shortSha(session.originSha)}，无需重复摘取`);
           return;
         }
+        const originBranch = data.localBranches.find(
+          (b) => b.name !== destBranch && isCommitReachableFrom(session.originSha, b.sha, byOid)
+        )?.name;
         this.openActionPreviewModal({
           title: `摘取提交 ${shortSha(session.originSha)} → ${destBranch}`,
           options: [{ op: "cherry_pick", label: `Cherry-pick 到 ${destBranch}`, badge: "Cherry-pick" }],
           sourceBranch: shortSha(session.originSha),
+          sourceOriginBranch: originBranch,
           targetBranch: destBranch,
           sourceSha: session.originSha,
           targetSha: destSha,
@@ -986,6 +1011,7 @@ export class InteractiveGitCanvas {
     title: string;
     options: PreviewOption[];
     sourceBranch: string;
+    sourceOriginBranch?: string;
     targetBranch?: string;
     sourceSha?: string;
     targetSha: string;
@@ -1012,21 +1038,21 @@ export class InteractiveGitCanvas {
           ? `把「${src}」的改动合并进「${dst}」，并在图上生成一个新的汇合提交圆点（保留两条分叉历史）。`
           : `把「${src}」合并进「${dst}」（若可快进则直接把「${dst}」指针往前拉齐）。`;
         const svg = `
-          <svg class="ic-preview-svg" viewBox="0 0 420 155">
-            <path d="M 54 52 L 210 52" stroke="${cBlue}" stroke-width="3" fill="none" />
-            <path d="M 54 52 C 110 52, 110 108, 175 108" stroke="${cOrange}" stroke-width="3" fill="none" />
-            <path class="ic-anim-flow" d="M 210 52 L 328 52" stroke="${cGreen}" stroke-width="3" stroke-dasharray="6 5" fill="none" />
-            <path class="ic-anim-flow" d="M 175 108 C 240 108, 265 52, 328 52" stroke="${cGreen}" stroke-width="3" stroke-dasharray="6 5" fill="none" />
+          <svg class="ic-preview-svg" viewBox="0 0 420 172">
+            <path d="M 54 44 L 204 44" stroke="${cBlue}" stroke-width="3" fill="none" />
+            <path d="M 54 44 C 108 44, 108 112, 174 112" stroke="${cOrange}" stroke-width="3" fill="none" />
+            <path class="ic-anim-flow" d="M 204 44 L 336 44" stroke="${cGreen}" stroke-width="3" stroke-dasharray="6 5" fill="none" />
+            <path class="ic-anim-flow" d="M 174 112 C 242 112, 268 44, 336 44" stroke="${cGreen}" stroke-width="3" stroke-dasharray="6 5" fill="none" />
 
-            <circle cx="54" cy="52" r="10" fill="var(--wb-bg)" stroke="${cBlue}" stroke-width="3" />
-            <circle cx="210" cy="52" r="10" fill="var(--wb-bg)" stroke="${cBlue}" stroke-width="3" />
-            <circle cx="175" cy="108" r="10" fill="var(--wb-bg)" stroke="${cOrange}" stroke-width="3" />
-            <circle class="ic-anim-pulse" cx="328" cy="52" r="12" fill="${cGreen}" stroke="#fff" stroke-width="2" />
+            <circle cx="54" cy="44" r="10" fill="var(--wb-bg)" stroke="${cBlue}" stroke-width="3" />
+            <circle cx="204" cy="44" r="10" fill="var(--wb-bg)" stroke="${cBlue}" stroke-width="3" />
+            <circle cx="174" cy="112" r="10" fill="var(--wb-bg)" stroke="${cOrange}" stroke-width="3" />
+            <circle class="ic-anim-pulse" cx="336" cy="44" r="12" fill="${cGreen}" stroke="#fff" stroke-width="2" />
 
-            <text x="54" y="76" text-anchor="middle" class="ic-pv-txt">共同祖先</text>
-            <text x="210" y="34" text-anchor="middle" class="ic-pv-pill">${escapeHtml(dst)}</text>
-            <text x="175" y="134" text-anchor="middle" class="ic-pv-pill">${escapeHtml(src)}</text>
-            <text x="328" y="28" text-anchor="middle" class="ic-pv-pill green">Merge 新节点 (${escapeHtml(dst)})</text>
+            <text x="54" y="74" text-anchor="middle" class="ic-pv-txt">共同祖先</text>
+            ${previewBranchPillSvg(204, 78, dst, cBlue)}
+            ${previewBranchPillSvg(174, 146, src, cOrange)}
+            ${previewBranchPillSvg(336, 78, `合并到 ${dst}`, cGreen, true)}
           </svg>`;
         return { cmd, explain, svg, needsClean: true };
       }
@@ -1035,20 +1061,21 @@ export class InteractiveGitCanvas {
         const cmd = `git checkout ${src} && git rebase ${dst}`;
         const explain = `把「${src}」独有的提交按顺序“搬家”接到「${dst}」最新提交后面，形成一条干净直线（会改写 ${src} 的提交编号）。`;
         const svg = `
-          <svg class="ic-preview-svg" viewBox="0 0 420 155">
-            <path d="M 54 52 L 200 52" stroke="${cBlue}" stroke-width="3" fill="none" />
-            <path d="M 54 52 C 102 52, 102 108, 165 108" stroke="${cOrange}" stroke-width="2.5" stroke-dasharray="4 4" opacity="0.45" fill="none" />
-            <path class="ic-anim-flow" d="M 200 52 L 332 52" stroke="${cOrange}" stroke-width="3" stroke-dasharray="6 5" fill="none" />
-            <path class="ic-anim-flow" d="M 165 100 C 215 70, 265 70, 326 60" stroke="${cGreen}" stroke-width="2" stroke-dasharray="4 4" fill="none" />
+          <svg class="ic-preview-svg" viewBox="0 0 420 172">
+            <path d="M 54 44 L 200 44" stroke="${cBlue}" stroke-width="3" fill="none" />
+            <path d="M 54 44 C 102 44, 102 112, 168 112" stroke="${cOrange}" stroke-width="2.5" stroke-dasharray="4 4" opacity="0.45" fill="none" />
+            <path class="ic-anim-flow" d="M 200 44 L 336 44" stroke="${cOrange}" stroke-width="3" stroke-dasharray="6 5" fill="none" />
+            <path class="ic-anim-flow" d="M 168 102 C 218 70, 268 70, 328 54" stroke="${cGreen}" stroke-width="2" stroke-dasharray="4 4" fill="none" />
 
-            <circle cx="54" cy="52" r="10" fill="var(--wb-bg)" stroke="${cBlue}" stroke-width="3" />
-            <circle cx="200" cy="52" r="10" fill="var(--wb-bg)" stroke="${cBlue}" stroke-width="3" />
-            <circle cx="165" cy="108" r="10" fill="var(--wb-bg)" stroke="${cOrange}" stroke-width="2.5" stroke-dasharray="3 3" opacity="0.5" />
-            <circle class="ic-anim-pulse" cx="332" cy="52" r="11" fill="var(--wb-bg)" stroke="${cOrange}" stroke-width="3.5" />
+            <circle cx="54" cy="44" r="10" fill="var(--wb-bg)" stroke="${cBlue}" stroke-width="3" />
+            <circle cx="200" cy="44" r="10" fill="var(--wb-bg)" stroke="${cBlue}" stroke-width="3" />
+            <circle cx="168" cy="112" r="10" fill="var(--wb-bg)" stroke="${cOrange}" stroke-width="2.5" stroke-dasharray="3 3" opacity="0.5" />
+            <circle class="ic-anim-pulse" cx="336" cy="44" r="11" fill="var(--wb-bg)" stroke="${cOrange}" stroke-width="3.5" />
 
-            <text x="165" y="134" text-anchor="middle" class="ic-pv-txt">原位置 (虚影)</text>
-            <text x="200" y="34" text-anchor="middle" class="ic-pv-pill">${escapeHtml(dst)}</text>
-            <text x="332" y="30" text-anchor="middle" class="ic-pv-pill green">搬家后: ${escapeHtml(src)}</text>
+            <text x="54" y="74" text-anchor="middle" class="ic-pv-txt">共同祖先</text>
+            ${previewBranchPillSvg(200, 78, dst, cBlue)}
+            ${previewBranchPillSvg(168, 146, `${src} (原位)`, cOrange)}
+            ${previewBranchPillSvg(336, 78, `${src} (新位)`, cGreen, true)}
           </svg>`;
         return { cmd, explain, svg, needsClean: true };
       }
@@ -1056,23 +1083,25 @@ export class InteractiveGitCanvas {
       if (activeOp === "cherry_pick") {
         const commitLabel = config.sourceSha ? shortSha(config.sourceSha) : config.sourceBranch;
         const targetB = config.targetBranch || data.currentBranch;
+        const srcTag = config.sourceOriginBranch ? `${config.sourceOriginBranch} · ${commitLabel}` : commitLabel;
         const cmd = `git checkout ${targetB} && git cherry-pick ${commitLabel}`;
         const explain = `单独把提交「${commitLabel}」的修改内容复制一份，应用到「${targetB}」末端，原分支提交保持不变。`;
         const svg = `
-          <svg class="ic-preview-svg" viewBox="0 0 420 155">
-            <path d="M 54 52 L 195 52" stroke="${cBlue}" stroke-width="3" fill="none" />
-            <path d="M 54 52 C 102 52, 102 108, 170 108" stroke="${cOrange}" stroke-width="3" fill="none" />
-            <path class="ic-anim-flow" d="M 195 52 L 328 52" stroke="${cGreen}" stroke-width="3" stroke-dasharray="6 5" fill="none" />
-            <path class="ic-anim-flow" d="M 170 108 C 245 108, 265 65, 322 56" stroke="${cGreen}" stroke-width="2" stroke-dasharray="4 4" fill="none" />
+          <svg class="ic-preview-svg" viewBox="0 0 420 172">
+            <path d="M 54 44 L 196 44" stroke="${cBlue}" stroke-width="3" fill="none" />
+            <path d="M 54 44 C 102 44, 102 112, 170 112" stroke="${cOrange}" stroke-width="3" fill="none" />
+            <path class="ic-anim-flow" d="M 196 44 L 336 44" stroke="${cGreen}" stroke-width="3" stroke-dasharray="6 5" fill="none" />
+            <path class="ic-anim-flow" d="M 170 112 C 245 112, 268 62, 326 50" stroke="${cGreen}" stroke-width="2" stroke-dasharray="4 4" fill="none" />
 
-            <circle cx="54" cy="52" r="10" fill="var(--wb-bg)" stroke="${cBlue}" stroke-width="3" />
-            <circle cx="195" cy="52" r="10" fill="var(--wb-bg)" stroke="${cBlue}" stroke-width="3" />
-            <circle cx="170" cy="108" r="10" fill="var(--wb-bg)" stroke="${cOrange}" stroke-width="3" />
-            <circle class="ic-anim-pulse" cx="328" cy="52" r="11" fill="var(--wb-bg)" stroke="${cGreen}" stroke-width="3.5" />
+            <circle cx="54" cy="44" r="10" fill="var(--wb-bg)" stroke="${cBlue}" stroke-width="3" />
+            <circle cx="196" cy="44" r="10" fill="var(--wb-bg)" stroke="${cBlue}" stroke-width="3" />
+            <circle cx="170" cy="112" r="10" fill="var(--wb-bg)" stroke="${cOrange}" stroke-width="3" />
+            <circle class="ic-anim-pulse" cx="336" cy="44" r="11" fill="var(--wb-bg)" stroke="${cGreen}" stroke-width="3.5" />
 
-            <text x="170" y="134" text-anchor="middle" class="ic-pv-txt">被摘取: ${escapeHtml(commitLabel)}</text>
-            <text x="195" y="34" text-anchor="middle" class="ic-pv-pill">${escapeHtml(targetB)}</text>
-            <text x="328" y="30" text-anchor="middle" class="ic-pv-pill green">新复制提交</text>
+            <text x="54" y="74" text-anchor="middle" class="ic-pv-txt">共同祖先</text>
+            ${previewBranchPillSvg(196, 78, targetB, cBlue)}
+            ${previewBranchPillSvg(170, 146, srcTag, cOrange)}
+            ${previewBranchPillSvg(336, 78, `新复制到 ${targetB}`, cGreen, true)}
           </svg>`;
         return { cmd, explain, svg, needsClean: true };
       }
@@ -1084,13 +1113,13 @@ export class InteractiveGitCanvas {
           ? `把当前工作指针「HEAD」切换到分支「${config.targetBranch}」（工作区代码会切换成该分支版本）。`
           : `把「HEAD」直接检出到历史提交「${shortSha(config.targetSha)}」（只读查看游离状态，之后可随时切回主分支）。`;
         const svg = `
-          <svg class="ic-preview-svg" viewBox="0 0 420 140">
-            <path d="M 90 75 L 320 75" stroke="${cBlue}" stroke-width="3" fill="none" />
-            <path class="ic-anim-flow" d="M 120 42 C 185 16, 235 16, 300 42" stroke="${cGreen}" stroke-width="2.5" stroke-dasharray="5 4" fill="none" />
-            <circle cx="120" cy="75" r="10" fill="var(--wb-bg)" stroke="${cBlue}" stroke-width="3" opacity="0.55" />
-            <circle class="ic-anim-pulse" cx="300" cy="75" r="12" fill="var(--wb-bg)" stroke="${cGreen}" stroke-width="3.5" />
-            <text x="120" y="106" text-anchor="middle" class="ic-pv-txt">原位置: ${escapeHtml(config.sourceBranch)}</text>
-            <text x="300" y="106" text-anchor="middle" class="ic-pv-pill green">HEAD → ${escapeHtml(targetRef)}</text>
+          <svg class="ic-preview-svg" viewBox="0 0 420 144">
+            <path d="M 86 62 L 330 62" stroke="${cBlue}" stroke-width="3" fill="none" />
+            <path class="ic-anim-flow" d="M 120 34 C 185 12, 235 12, 300 34" stroke="${cGreen}" stroke-width="2.5" stroke-dasharray="5 4" fill="none" />
+            <circle cx="120" cy="62" r="10" fill="var(--wb-bg)" stroke="${cBlue}" stroke-width="3" opacity="0.55" />
+            <circle class="ic-anim-pulse" cx="300" cy="62" r="12" fill="var(--wb-bg)" stroke="${cGreen}" stroke-width="3.5" />
+            ${previewBranchPillSvg(120, 98, config.sourceBranch, cBlue)}
+            ${previewBranchPillSvg(300, 98, `HEAD → ${targetRef}`, cGreen, true)}
           </svg>`;
         return { cmd, explain, svg, needsClean: false };
       }
@@ -1105,13 +1134,13 @@ export class InteractiveGitCanvas {
         ? `把当前所在分支「${config.sourceBranch}」的便利贴和代码直接移动到提交「${targetDisplay}」（支持随时点击上方「↺ 撤销」复原）。`
         : `把「${config.sourceBranch}」分支便利贴挪到提交「${targetDisplay}」上，不会影响你当前所在的分支和工作区代码。`;
       const svg = `
-        <svg class="ic-preview-svg" viewBox="0 0 420 140">
-          <path d="M 90 75 L 320 75" stroke="${cBlue}" stroke-width="3" fill="none" />
-          <path class="ic-anim-flow" d="M 120 42 C 185 16, 235 16, 300 42" stroke="${cOrange}" stroke-width="2.5" stroke-dasharray="5 4" fill="none" />
-          <circle cx="120" cy="75" r="10" fill="var(--wb-bg)" stroke="${cBlue}" stroke-width="3" />
-          <circle class="ic-anim-pulse" cx="300" cy="75" r="12" fill="var(--wb-bg)" stroke="${cOrange}" stroke-width="3.5" />
-          <text x="120" y="106" text-anchor="middle" class="ic-pv-txt">原指向</text>
-          <text x="300" y="106" text-anchor="middle" class="ic-pv-pill green">${escapeHtml(config.sourceBranch)} → ${escapeHtml(targetDisplay)}</text>
+        <svg class="ic-preview-svg" viewBox="0 0 420 144">
+          <path d="M 86 62 L 330 62" stroke="${cBlue}" stroke-width="3" fill="none" />
+          <path class="ic-anim-flow" d="M 120 34 C 185 12, 235 12, 300 34" stroke="${cOrange}" stroke-width="2.5" stroke-dasharray="5 4" fill="none" />
+          <circle cx="120" cy="62" r="10" fill="var(--wb-bg)" stroke="${cBlue}" stroke-width="3" />
+          <circle class="ic-anim-pulse" cx="300" cy="62" r="12" fill="var(--wb-bg)" stroke="${cOrange}" stroke-width="3.5" />
+          ${previewBranchPillSvg(120, 98, `${config.sourceBranch} (原)`, cBlue)}
+          ${previewBranchPillSvg(300, 98, `${config.sourceBranch} → ${targetDisplay}`, cGreen, true)}
         </svg>`;
       return { cmd, explain, svg, needsClean: isCurMoved };
     };
