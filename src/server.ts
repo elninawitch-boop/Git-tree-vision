@@ -46,6 +46,18 @@ function parseDataDir(): string {
 const DATA_DIR = parseDataDir();
 const STATE_FILE = path.join(DATA_DIR, "state.json");
 
+interface CanvasUndoEntry {
+  id: string;
+  label: string;
+  action: string;
+  prevBranch: string;
+  prevDetached: boolean;
+  prevHeadSha: string;
+  movedBranch?: string;
+  prevBranchSha?: string;
+  createdAt: number;
+}
+
 interface PluginState {
   activeMode: "local" | "remote";
   activePath?: string;
@@ -54,6 +66,7 @@ interface PluginState {
   recentRemotes: string[];
   githubToken?: string;
   repoIdMap: Record<string, string>;
+  canvasUndoMap: Record<string, CanvasUndoEntry[]>;
 }
 
 const DEFAULT_REMOTES = [
@@ -75,7 +88,8 @@ function loadState(): PluginState {
           ? raw.recentRemotes.filter((x: unknown) => typeof x === "string")
           : [...DEFAULT_REMOTES],
         githubToken: typeof raw.githubToken === "string" ? raw.githubToken : undefined,
-        repoIdMap: raw.repoIdMap && typeof raw.repoIdMap === "object" ? raw.repoIdMap : {}
+        repoIdMap: raw.repoIdMap && typeof raw.repoIdMap === "object" ? raw.repoIdMap : {},
+        canvasUndoMap: raw.canvasUndoMap && typeof raw.canvasUndoMap === "object" ? raw.canvasUndoMap : {}
       };
     }
   } catch {
@@ -87,7 +101,8 @@ function loadState(): PluginState {
     recentPaths: [],
     activeRemote: DEFAULT_REMOTES[0],
     recentRemotes: [...DEFAULT_REMOTES],
-    repoIdMap: {}
+    repoIdMap: {},
+    canvasUndoMap: {}
   };
 }
 
@@ -828,14 +843,140 @@ registerAppTool(
   }
 );
 
+function recordCanvasUndo(repoId: string, entry: Omit<CanvasUndoEntry, "id" | "createdAt">): void {
+  const stack = state.canvasUndoMap[repoId] ?? [];
+  const fullEntry: CanvasUndoEntry = {
+    ...entry,
+    id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    createdAt: Date.now()
+  };
+  state.canvasUndoMap[repoId] = [fullEntry, ...stack].slice(0, 12);
+  saveState();
+}
+
+async function detectInProgressGitOp(repoRoot: string): Promise<{
+  kind: "merge" | "rebase" | "cherry-pick" | null;
+  conflictedFiles: string[];
+}> {
+  const [mergePath, rebaseMergePath, rebaseApplyPath, cherryPath, unmergedRes] = await Promise.all([
+    runGit(repoRoot, ["rev-parse", "--git-path", "MERGE_HEAD"], { allowFailure: true }),
+    runGit(repoRoot, ["rev-parse", "--git-path", "rebase-merge"], { allowFailure: true }),
+    runGit(repoRoot, ["rev-parse", "--git-path", "rebase-apply"], { allowFailure: true }),
+    runGit(repoRoot, ["rev-parse", "--git-path", "CHERRY_PICK_HEAD"], { allowFailure: true }),
+    runGit(repoRoot, ["diff", "--name-only", "--diff-filter=U"], { allowFailure: true })
+  ]);
+
+  const checkExists = (p: string) => {
+    const trimmed = p.trim();
+    if (!trimmed) return false;
+    const full = path.isAbsolute(trimmed) ? trimmed : path.resolve(repoRoot, trimmed);
+    return fs.existsSync(full);
+  };
+
+  let kind: "merge" | "rebase" | "cherry-pick" | null = null;
+  if (checkExists(rebaseMergePath.stdout) || checkExists(rebaseApplyPath.stdout)) kind = "rebase";
+  else if (checkExists(mergePath.stdout)) kind = "merge";
+  else if (checkExists(cherryPath.stdout)) kind = "cherry-pick";
+
+  const conflictedFiles = unmergedRes.stdout
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  return { kind, conflictedFiles };
+}
+
+async function buildLocalCanvasData(repoRoot: string, limit = 26): Promise<any> {
+  const inspection = await inspectLocalPath(repoRoot);
+  if (!inspection.isGitRepo || !inspection.repoId) {
+    throw new Error(`目标目录不是 Git 仓库: ${repoRoot}`);
+  }
+
+  const maxCount = Math.max(8, Math.min(45, limit));
+  const [logRes, inProgress] = await Promise.all([
+    inspection.headSha || inspection.localBranches?.length || inspection.remoteBranches?.length
+      ? runGit(
+          repoRoot,
+          [
+            "log",
+            "--topo-order",
+            `--max-count=${maxCount}`,
+            "--format=%H%x09%P%x09%an%x09%ae%x09%aI%x09%cI%x09%s",
+            "--branches",
+            "--remotes",
+            "--tags",
+            ...(inspection.headSha ? [inspection.headSha] : [])
+          ],
+          { allowFailure: false }
+        )
+      : Promise.resolve({ code: 0, stdout: "", stderr: "" }),
+    detectInProgressGitOp(repoRoot)
+  ]);
+
+  const commits = logRes.code === 0
+    ? logRes.stdout
+        .split(/\r?\n/)
+        .filter(Boolean)
+        .map((line) => {
+          const [oid, parentsRaw, authorName, authorEmail, authoredAt, committedAt, ...subjParts] = line.split("\t");
+          return {
+            oid: oid || "",
+            parents: (parentsRaw || "").split(" ").filter(Boolean),
+            authorName: authorName || "Unknown",
+            authorEmail: authorEmail || "",
+            authoredAt: authoredAt || "",
+            committedAt: committedAt || "",
+            subject: subjParts.join("\t") || "(无提交说明)"
+          };
+        })
+        .filter((c) => c.oid)
+    : [];
+
+  // Resolve full 40-char SHAs for local branches, remote branches, and tags so canvas pointers bind cleanly
+  const [headsFullRes, remotesFullRes, tagsFullRes] = await Promise.all([
+    runGit(repoRoot, ["for-each-ref", "--format=%(refname:short)%09%(objectname)", "refs/heads"], { allowFailure: true }),
+    runGit(repoRoot, ["for-each-ref", "--format=%(refname:short)%09%(objectname)", "refs/remotes"], { allowFailure: true }),
+    runGit(repoRoot, ["for-each-ref", "--format=%(refname:short)%09%(objectname)", "refs/tags"], { allowFailure: true })
+  ]);
+
+  const parseFullRefs = (stdout: string, skipRemoteHead = false) =>
+    stdout
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const [name, sha] = line.split("\t");
+        return { name: name || "", sha: sha || "" };
+      })
+      .filter((r) => r.name && r.sha && (!skipRemoteHead || (!r.name.endsWith("/HEAD") && r.name.includes("/"))));
+
+  const undoStack = state.canvasUndoMap[inspection.repoId] ?? [];
+
+  return {
+    repoId: inspection.repoId,
+    repoName: inspection.repoName,
+    resolvedPath: inspection.resolvedPath,
+    currentBranch: inspection.currentBranch,
+    detachedHead: Boolean(inspection.detachedHead),
+    headSha: inspection.headSha || "",
+    workingTree: inspection.workingTree,
+    commits,
+    localBranches: parseFullRefs(headsFullRes.stdout),
+    remoteBranches: parseFullRefs(remotesFullRes.stdout, true),
+    tags: parseFullRefs(tagsFullRes.stdout).slice(0, 40),
+    inProgress,
+    undoTop: undoStack[0] ? { id: undoStack[0].id, label: undoStack[0].label, action: undoStack[0].action } : null
+  };
+}
+
 registerAppTool(
   server,
   "app_local_graph_op",
   {
     title: "Local Web Git Graph Operation",
-    description: "Execute read-only history/details/compare/diff queries against LocalGitBackend.",
+    description: "Execute read-only history/details/compare/diff/canvas queries against LocalGitBackend.",
     inputSchema: {
-      op: z.enum(["capabilities", "history", "details", "compare", "diff", "rich_diff"]),
+      op: z.enum(["capabilities", "history", "details", "compare", "diff", "rich_diff", "canvas_data"]),
       repositoryId: z.string(),
       repoPath: z.string().optional(),
       query: z.any().optional(),
@@ -843,7 +984,8 @@ registerAppTool(
       base: z.any().optional(),
       head: z.any().optional(),
       path: z.string().optional(),
-      context: z.number().optional()
+      context: z.number().optional(),
+      limit: z.number().optional()
     },
     _meta: APP_ONLY_META
   },
@@ -888,6 +1030,12 @@ registerAppTool(
         );
         break;
       }
+      case "canvas_data": {
+        const repoPath = state.repoIdMap[args.repositoryId] || args.repoPath?.trim();
+        if (!repoPath) throw new Error("未注册的本地仓库 ID");
+        result = await buildLocalCanvasData(repoPath, args.limit ?? 26);
+        break;
+      }
     }
     return {
       content: [{ type: "text", text: "ok" }],
@@ -901,13 +1049,20 @@ registerAppTool(
   "app_git_action",
   {
     title: "Run Local Git Operation",
-    description: "Execute safe local Git branch/sync/stash actions.",
+    description: "Execute safe local Git branch/sync/stash/canvas actions.",
     inputSchema: {
       path: z.string(),
       action: z.enum([
         "checkout",
         "create_branch",
         "delete_branch",
+        "move_branch",
+        "merge",
+        "rebase",
+        "cherry_pick",
+        "abort_in_progress",
+        "continue_in_progress",
+        "undo_canvas_action",
         "fetch",
         "pull",
         "stash_push",
@@ -916,6 +1071,8 @@ registerAppTool(
       ]),
       target: z.string().optional(),
       startPoint: z.string().optional(),
+      intoBranch: z.string().optional(),
+      noFf: z.boolean().optional(),
       createTracking: z.boolean().optional(),
       force: z.boolean().optional(),
       message: z.string().optional()
@@ -937,10 +1094,14 @@ registerAppTool(
     }
 
     const inspectionBefore = await inspectLocalPath(resolvedDir);
-    if (!inspectionBefore.isGitRepo) {
+    if (!inspectionBefore.isGitRepo || !inspectionBefore.repoId) {
       throw new Error(`目标目录不是 Git 仓库: ${resolvedDir}`);
     }
     const repoRoot = inspectionBefore.resolvedPath;
+    const repoId = inspectionBefore.repoId;
+    const prevHeadSha = inspectionBefore.headSha || "";
+    const prevBranch = inspectionBefore.currentBranch || "main";
+    const prevDetached = Boolean(inspectionBefore.detachedHead);
 
     const cleanRefArg = (val?: string) => (val || "").replace(/^[◇≋↗⑂]\s*/u, "").trim();
     const formatCheckoutSummary = (branchLabel: string, stdoutText: string) => {
@@ -950,6 +1111,36 @@ registerAppTool(
       return dirtyCount > 0
         ? `已切换到 ${branchLabel}（保留 ${dirtyCount} 个未提交改动）`
         : `已切换到 ${branchLabel}`;
+    };
+    const ensureCleanWorktree = (opLabel: string) => {
+      if ((inspectionBefore.workingTree?.total || 0) > 0) {
+        throw new Error(`执行「${opLabel}」前工作区不能有未提交改动，请先点击「暂存」或提交改动。`);
+      }
+    };
+    const resolveFullSha = async (refName: string): Promise<string> => {
+      const res = await runGit(repoRoot, ["rev-parse", "--verify", refName]);
+      return res.stdout.trim();
+    };
+    const buildConflictResponse = async (opLabel: string) => {
+      const [inProgress, updated] = await Promise.all([
+        detectInProgressGitOp(repoRoot),
+        inspectLocalPath(repoRoot)
+      ]);
+      if (inProgress.kind) {
+        const msg = `${opLabel}遇到代码冲突（${inProgress.conflictedFiles.length} 个文件），请解决后继续，或点「中止恢复」 / 让 AI 协助处理。`;
+        return {
+          content: [{ type: "text" as const, text: msg }],
+          structuredContent: {
+            ok: false,
+            conflict: true,
+            inProgress,
+            message: msg,
+            local: updated,
+            recentPaths: state.recentPaths
+          }
+        };
+      }
+      return null;
     };
 
     switch (args.action) {
@@ -967,6 +1158,15 @@ registerAppTool(
           const res = await runGit(repoRoot, ["checkout", target]);
           outputMsg = formatCheckoutSummary(target, res.stdout);
         }
+        if (prevHeadSha) {
+          recordCanvasUndo(repoId, {
+            label: `切换回 ${prevDetached ? prevHeadSha.slice(0, 7) : prevBranch}`,
+            action: "checkout",
+            prevBranch,
+            prevDetached,
+            prevHeadSha
+          });
+        }
         break;
       }
       case "create_branch": {
@@ -979,6 +1179,15 @@ registerAppTool(
           cmdArgs.push(sp);
         }
         await runGit(repoRoot, cmdArgs);
+        if (prevHeadSha) {
+          recordCanvasUndo(repoId, {
+            label: `切回 ${prevDetached ? prevHeadSha.slice(0, 7) : prevBranch}`,
+            action: "create_branch",
+            prevBranch,
+            prevDetached,
+            prevHeadSha
+          });
+        }
         outputMsg = `已创建并切换到分支 ${branchName}`;
         break;
       }
@@ -990,6 +1199,214 @@ registerAppTool(
         }
         const res = await runGit(repoRoot, ["branch", args.force ? "-D" : "-d", branchName]);
         outputMsg = (res.stdout || res.stderr).trim() || `已删除分支 ${branchName}`;
+        break;
+      }
+      case "move_branch": {
+        const branchName = cleanRefArg(args.target);
+        const destRef = cleanRefArg(args.startPoint);
+        if (!branchName || !destRef) throw new Error("缺少要移动的分支名称或目标提交");
+        const oldBranchSha = await resolveFullSha(`refs/heads/${branchName}`);
+        const destSha = await resolveFullSha(destRef);
+        if (oldBranchSha === destSha) {
+          outputMsg = `分支 ${branchName} 已位于 ${destSha.slice(0, 7)}`;
+          break;
+        }
+        if (!prevDetached && branchName === prevBranch) {
+          ensureCleanWorktree(`移动当前分支 ${branchName}`);
+          await runGit(repoRoot, ["reset", "--hard", destSha]);
+        } else {
+          await runGit(repoRoot, ["branch", "-f", branchName, destSha]);
+        }
+        recordCanvasUndo(repoId, {
+          label: `恢复分支 ${branchName} 到 ${oldBranchSha.slice(0, 7)}`,
+          action: "move_branch",
+          prevBranch,
+          prevDetached,
+          prevHeadSha,
+          movedBranch: branchName,
+          prevBranchSha: oldBranchSha
+        });
+        outputMsg = `已将分支 ${branchName} 移动到 ${destSha.slice(0, 7)}`;
+        break;
+      }
+      case "merge": {
+        const source = cleanRefArg(args.target);
+        if (!source) throw new Error("未指定要合并的源分支或提交");
+        const destBranch = cleanRefArg(args.intoBranch) || prevBranch;
+        if (prevDetached && !cleanRefArg(args.intoBranch)) {
+          throw new Error("当前处于游离 HEAD 状态，请先切换到目标本地分支再执行合并");
+        }
+        const alreadyMerged = await runGit(repoRoot, ["merge-base", "--is-ancestor", source, `refs/heads/${destBranch}`], {
+          allowFailure: true
+        });
+        if (alreadyMerged.code === 0) {
+          throw new Error(`分支「${destBranch}」已包含「${source}」的全部提交，无需重复合并。`);
+        }
+        ensureCleanWorktree("合并 Merge");
+        if (destBranch !== prevBranch || prevDetached) {
+          await runGit(repoRoot, ["checkout", destBranch]);
+        }
+        const destBeforeSha = await resolveFullSha(`refs/heads/${destBranch}`);
+        const mergeArgs = ["merge", args.noFf === false ? "--ff" : "--no-ff", "--no-edit", source];
+        const res = await runGit(repoRoot, mergeArgs, { allowFailure: true });
+        if (res.code !== 0) {
+          const conflictRes = await buildConflictResponse(`合并 ${source} → ${destBranch}`);
+          if (conflictRes) return conflictRes;
+          throw new Error((res.stderr || res.stdout || "Merge 失败").trim());
+        }
+        recordCanvasUndo(repoId, {
+          label: `撤销合并 (${source} → ${destBranch})`,
+          action: "merge",
+          prevBranch,
+          prevDetached,
+          prevHeadSha,
+          movedBranch: destBranch,
+          prevBranchSha: destBeforeSha
+        });
+        outputMsg = `已将 ${source} 合并到 ${destBranch}`;
+        break;
+      }
+      case "rebase": {
+        const ontoRef = cleanRefArg(args.startPoint);
+        if (!ontoRef) throw new Error("未指定 Rebase 目标基准分支或提交");
+        const targetBranch = cleanRefArg(args.target) || prevBranch;
+        if (prevDetached && !cleanRefArg(args.target)) {
+          throw new Error("当前处于游离 HEAD 状态，请先指定要变基的分支");
+        }
+        const alreadyBased = await runGit(repoRoot, ["merge-base", "--is-ancestor", ontoRef, `refs/heads/${targetBranch}`], {
+          allowFailure: true
+        });
+        if (alreadyBased.code === 0) {
+          throw new Error(`分支「${targetBranch}」已经在「${ontoRef}」的基础上，无需执行变基（Rebase）。`);
+        }
+        ensureCleanWorktree("变基 Rebase");
+        if (targetBranch !== prevBranch || prevDetached) {
+          await runGit(repoRoot, ["checkout", targetBranch]);
+        }
+        const targetBeforeSha = await resolveFullSha(`refs/heads/${targetBranch}`);
+        const res = await runGit(repoRoot, ["-c", "core.editor=true", "rebase", ontoRef], {
+          allowFailure: true,
+          timeoutMs: 45_000
+        });
+        if (res.code !== 0) {
+          const conflictRes = await buildConflictResponse(`变基 ${targetBranch} → ${ontoRef}`);
+          if (conflictRes) return conflictRes;
+          throw new Error((res.stderr || res.stdout || "Rebase 失败").trim());
+        }
+        recordCanvasUndo(repoId, {
+          label: `撤销 Rebase (${targetBranch})`,
+          action: "rebase",
+          prevBranch,
+          prevDetached,
+          prevHeadSha,
+          movedBranch: targetBranch,
+          prevBranchSha: targetBeforeSha
+        });
+        outputMsg = `已将 ${targetBranch} 变基（Rebase）到 ${ontoRef} 之后`;
+        break;
+      }
+      case "cherry_pick": {
+        const commitSha = cleanRefArg(args.target);
+        if (!commitSha) throw new Error("未指定要摘取的提交");
+        const destBranch = cleanRefArg(args.intoBranch) || prevBranch;
+        if (prevDetached && !cleanRefArg(args.intoBranch)) {
+          throw new Error("当前处于游离 HEAD 状态，请先切换到目标分支再摘取提交");
+        }
+        const alreadyContained = await runGit(repoRoot, ["merge-base", "--is-ancestor", commitSha, `refs/heads/${destBranch}`], {
+          allowFailure: true
+        });
+        if (alreadyContained.code === 0) {
+          throw new Error(`分支「${destBranch}」已包含提交 ${commitSha.slice(0, 7)}，无需重复摘取（Cherry-pick）。`);
+        }
+        ensureCleanWorktree("摘取提交 Cherry-pick");
+        if (destBranch !== prevBranch || prevDetached) {
+          await runGit(repoRoot, ["checkout", destBranch]);
+        }
+        const destBeforeSha = await resolveFullSha(`refs/heads/${destBranch}`);
+        const res = await runGit(repoRoot, ["cherry-pick", commitSha], { allowFailure: true });
+        if (res.code !== 0) {
+          const conflictRes = await buildConflictResponse(`Cherry-pick ${commitSha.slice(0, 7)}`);
+          if (conflictRes) return conflictRes;
+          throw new Error((res.stderr || res.stdout || "Cherry-pick 失败").trim());
+        }
+        recordCanvasUndo(repoId, {
+          label: `撤销 Cherry-pick (${commitSha.slice(0, 7)})`,
+          action: "cherry_pick",
+          prevBranch,
+          prevDetached,
+          prevHeadSha,
+          movedBranch: destBranch,
+          prevBranchSha: destBeforeSha
+        });
+        outputMsg = `已将提交 ${commitSha.slice(0, 7)} 摘取到 ${destBranch}`;
+        break;
+      }
+      case "abort_in_progress": {
+        const inProgress = await detectInProgressGitOp(repoRoot);
+        if (!inProgress.kind) {
+          outputMsg = "当前没有进行中的合并或变基操作";
+          break;
+        }
+        if (inProgress.kind === "rebase") await runGit(repoRoot, ["rebase", "--abort"]);
+        else if (inProgress.kind === "merge") await runGit(repoRoot, ["merge", "--abort"]);
+        else await runGit(repoRoot, ["cherry-pick", "--abort"]);
+        outputMsg = "已中止当前冲突操作并恢复到操作前状态";
+        break;
+      }
+      case "continue_in_progress": {
+        const inProgress = await detectInProgressGitOp(repoRoot);
+        if (!inProgress.kind) {
+          outputMsg = "当前没有待继续的合并或变基操作";
+          break;
+        }
+        if (inProgress.conflictedFiles.length > 0) {
+          throw new Error(`仍有 ${inProgress.conflictedFiles.length} 个冲突文件未标记解决：${inProgress.conflictedFiles.slice(0, 4).join(", ")}`);
+        }
+        const subCmd =
+          inProgress.kind === "rebase"
+            ? ["rebase", "--continue"]
+            : inProgress.kind === "merge"
+              ? ["merge", "--continue"]
+              : ["cherry-pick", "--continue"];
+        const res = await runGit(repoRoot, ["-c", "core.editor=true", ...subCmd], { allowFailure: true });
+        if (res.code !== 0) {
+          const conflictRes = await buildConflictResponse("继续操作");
+          if (conflictRes) return conflictRes;
+          throw new Error((res.stderr || res.stdout || "继续操作失败").trim());
+        }
+        outputMsg = "已完成合并/变基操作";
+        break;
+      }
+      case "undo_canvas_action": {
+        const stack = state.canvasUndoMap[repoId] ?? [];
+        const entry = stack[0];
+        if (!entry) throw new Error("暂无可撤销的画布操作记录");
+        const inProgress = await detectInProgressGitOp(repoRoot);
+        if (inProgress.kind) {
+          throw new Error("当前正处于冲突状态，请先点击「中止恢复 (--abort)」");
+        }
+        const needsHeadChange = entry.prevHeadSha !== prevHeadSha || entry.prevBranch !== prevBranch || entry.prevDetached !== prevDetached;
+        if (needsHeadChange) {
+          ensureCleanWorktree("撤销上一步");
+        }
+        if (entry.movedBranch && entry.prevBranchSha) {
+          if (!prevDetached && entry.movedBranch === prevBranch) {
+            await runGit(repoRoot, ["reset", "--hard", entry.prevBranchSha]);
+          } else {
+            await runGit(repoRoot, ["branch", "-f", entry.movedBranch, entry.prevBranchSha]);
+          }
+        }
+        if (entry.prevDetached) {
+          await runGit(repoRoot, ["checkout", entry.prevHeadSha]);
+        } else {
+          const curAfter = await runGit(repoRoot, ["symbolic-ref", "--quiet", "--short", "HEAD"], { allowFailure: true });
+          if (curAfter.stdout.trim() !== entry.prevBranch) {
+            await runGit(repoRoot, ["checkout", entry.prevBranch]);
+          }
+        }
+        state.canvasUndoMap[repoId] = stack.slice(1);
+        saveState();
+        outputMsg = `已执行：${entry.label}`;
         break;
       }
       case "fetch": {

@@ -30098,7 +30098,8 @@ function loadState() {
         activeRemote: typeof raw.activeRemote === "string" && raw.activeRemote ? raw.activeRemote : DEFAULT_REMOTES[0],
         recentRemotes: Array.isArray(raw.recentRemotes) && raw.recentRemotes.length > 0 ? raw.recentRemotes.filter((x) => typeof x === "string") : [...DEFAULT_REMOTES],
         githubToken: typeof raw.githubToken === "string" ? raw.githubToken : void 0,
-        repoIdMap: raw.repoIdMap && typeof raw.repoIdMap === "object" ? raw.repoIdMap : {}
+        repoIdMap: raw.repoIdMap && typeof raw.repoIdMap === "object" ? raw.repoIdMap : {},
+        canvasUndoMap: raw.canvasUndoMap && typeof raw.canvasUndoMap === "object" ? raw.canvasUndoMap : {}
       };
     }
   } catch {
@@ -30109,7 +30110,8 @@ function loadState() {
     recentPaths: [],
     activeRemote: DEFAULT_REMOTES[0],
     recentRemotes: [...DEFAULT_REMOTES],
-    repoIdMap: {}
+    repoIdMap: {},
+    canvasUndoMap: {}
   };
 }
 var state = loadState();
@@ -30702,14 +30704,106 @@ K3(
     };
   }
 );
+function recordCanvasUndo(repoId, entry) {
+  const stack = state.canvasUndoMap[repoId] ?? [];
+  const fullEntry = {
+    ...entry,
+    id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    createdAt: Date.now()
+  };
+  state.canvasUndoMap[repoId] = [fullEntry, ...stack].slice(0, 12);
+  saveState();
+}
+async function detectInProgressGitOp(repoRoot) {
+  const [mergePath, rebaseMergePath, rebaseApplyPath, cherryPath, unmergedRes] = await Promise.all([
+    runGit(repoRoot, ["rev-parse", "--git-path", "MERGE_HEAD"], { allowFailure: true }),
+    runGit(repoRoot, ["rev-parse", "--git-path", "rebase-merge"], { allowFailure: true }),
+    runGit(repoRoot, ["rev-parse", "--git-path", "rebase-apply"], { allowFailure: true }),
+    runGit(repoRoot, ["rev-parse", "--git-path", "CHERRY_PICK_HEAD"], { allowFailure: true }),
+    runGit(repoRoot, ["diff", "--name-only", "--diff-filter=U"], { allowFailure: true })
+  ]);
+  const checkExists = (p2) => {
+    const trimmed = p2.trim();
+    if (!trimmed) return false;
+    const full = path.isAbsolute(trimmed) ? trimmed : path.resolve(repoRoot, trimmed);
+    return fs.existsSync(full);
+  };
+  let kind = null;
+  if (checkExists(rebaseMergePath.stdout) || checkExists(rebaseApplyPath.stdout)) kind = "rebase";
+  else if (checkExists(mergePath.stdout)) kind = "merge";
+  else if (checkExists(cherryPath.stdout)) kind = "cherry-pick";
+  const conflictedFiles = unmergedRes.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  return { kind, conflictedFiles };
+}
+async function buildLocalCanvasData(repoRoot, limit = 26) {
+  const inspection = await inspectLocalPath(repoRoot);
+  if (!inspection.isGitRepo || !inspection.repoId) {
+    throw new Error(`\u76EE\u6807\u76EE\u5F55\u4E0D\u662F Git \u4ED3\u5E93: ${repoRoot}`);
+  }
+  const maxCount = Math.max(8, Math.min(45, limit));
+  const [logRes, inProgress] = await Promise.all([
+    inspection.headSha || inspection.localBranches?.length || inspection.remoteBranches?.length ? runGit(
+      repoRoot,
+      [
+        "log",
+        "--topo-order",
+        `--max-count=${maxCount}`,
+        "--format=%H%x09%P%x09%an%x09%ae%x09%aI%x09%cI%x09%s",
+        "--branches",
+        "--remotes",
+        "--tags",
+        ...inspection.headSha ? [inspection.headSha] : []
+      ],
+      { allowFailure: false }
+    ) : Promise.resolve({ code: 0, stdout: "", stderr: "" }),
+    detectInProgressGitOp(repoRoot)
+  ]);
+  const commits = logRes.code === 0 ? logRes.stdout.split(/\r?\n/).filter(Boolean).map((line) => {
+    const [oid2, parentsRaw, authorName, authorEmail, authoredAt, committedAt, ...subjParts] = line.split("	");
+    return {
+      oid: oid2 || "",
+      parents: (parentsRaw || "").split(" ").filter(Boolean),
+      authorName: authorName || "Unknown",
+      authorEmail: authorEmail || "",
+      authoredAt: authoredAt || "",
+      committedAt: committedAt || "",
+      subject: subjParts.join("	") || "(\u65E0\u63D0\u4EA4\u8BF4\u660E)"
+    };
+  }).filter((c) => c.oid) : [];
+  const [headsFullRes, remotesFullRes, tagsFullRes] = await Promise.all([
+    runGit(repoRoot, ["for-each-ref", "--format=%(refname:short)%09%(objectname)", "refs/heads"], { allowFailure: true }),
+    runGit(repoRoot, ["for-each-ref", "--format=%(refname:short)%09%(objectname)", "refs/remotes"], { allowFailure: true }),
+    runGit(repoRoot, ["for-each-ref", "--format=%(refname:short)%09%(objectname)", "refs/tags"], { allowFailure: true })
+  ]);
+  const parseFullRefs = (stdout, skipRemoteHead = false) => stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((line) => {
+    const [name, sha] = line.split("	");
+    return { name: name || "", sha: sha || "" };
+  }).filter((r2) => r2.name && r2.sha && (!skipRemoteHead || !r2.name.endsWith("/HEAD") && r2.name.includes("/")));
+  const undoStack = state.canvasUndoMap[inspection.repoId] ?? [];
+  return {
+    repoId: inspection.repoId,
+    repoName: inspection.repoName,
+    resolvedPath: inspection.resolvedPath,
+    currentBranch: inspection.currentBranch,
+    detachedHead: Boolean(inspection.detachedHead),
+    headSha: inspection.headSha || "",
+    workingTree: inspection.workingTree,
+    commits,
+    localBranches: parseFullRefs(headsFullRes.stdout),
+    remoteBranches: parseFullRefs(remotesFullRes.stdout, true),
+    tags: parseFullRefs(tagsFullRes.stdout).slice(0, 40),
+    inProgress,
+    undoTop: undoStack[0] ? { id: undoStack[0].id, label: undoStack[0].label, action: undoStack[0].action } : null
+  };
+}
 K3(
   server,
   "app_local_graph_op",
   {
     title: "Local Web Git Graph Operation",
-    description: "Execute read-only history/details/compare/diff queries against LocalGitBackend.",
+    description: "Execute read-only history/details/compare/diff/canvas queries against LocalGitBackend.",
     inputSchema: {
-      op: external_exports.enum(["capabilities", "history", "details", "compare", "diff", "rich_diff"]),
+      op: external_exports.enum(["capabilities", "history", "details", "compare", "diff", "rich_diff", "canvas_data"]),
       repositoryId: external_exports.string(),
       repoPath: external_exports.string().optional(),
       query: external_exports.any().optional(),
@@ -30717,7 +30811,8 @@ K3(
       base: external_exports.any().optional(),
       head: external_exports.any().optional(),
       path: external_exports.string().optional(),
-      context: external_exports.number().optional()
+      context: external_exports.number().optional(),
+      limit: external_exports.number().optional()
     },
     _meta: APP_ONLY_META
   },
@@ -30762,6 +30857,12 @@ K3(
         );
         break;
       }
+      case "canvas_data": {
+        const repoPath = state.repoIdMap[args.repositoryId] || args.repoPath?.trim();
+        if (!repoPath) throw new Error("\u672A\u6CE8\u518C\u7684\u672C\u5730\u4ED3\u5E93 ID");
+        result = await buildLocalCanvasData(repoPath, args.limit ?? 26);
+        break;
+      }
     }
     return {
       content: [{ type: "text", text: "ok" }],
@@ -30774,13 +30875,20 @@ K3(
   "app_git_action",
   {
     title: "Run Local Git Operation",
-    description: "Execute safe local Git branch/sync/stash actions.",
+    description: "Execute safe local Git branch/sync/stash/canvas actions.",
     inputSchema: {
       path: external_exports.string(),
       action: external_exports.enum([
         "checkout",
         "create_branch",
         "delete_branch",
+        "move_branch",
+        "merge",
+        "rebase",
+        "cherry_pick",
+        "abort_in_progress",
+        "continue_in_progress",
+        "undo_canvas_action",
         "fetch",
         "pull",
         "stash_push",
@@ -30789,6 +30897,8 @@ K3(
       ]),
       target: external_exports.string().optional(),
       startPoint: external_exports.string().optional(),
+      intoBranch: external_exports.string().optional(),
+      noFf: external_exports.boolean().optional(),
       createTracking: external_exports.boolean().optional(),
       force: external_exports.boolean().optional(),
       message: external_exports.string().optional()
@@ -30808,14 +30918,48 @@ K3(
       };
     }
     const inspectionBefore = await inspectLocalPath(resolvedDir);
-    if (!inspectionBefore.isGitRepo) {
+    if (!inspectionBefore.isGitRepo || !inspectionBefore.repoId) {
       throw new Error(`\u76EE\u6807\u76EE\u5F55\u4E0D\u662F Git \u4ED3\u5E93: ${resolvedDir}`);
     }
     const repoRoot = inspectionBefore.resolvedPath;
+    const repoId = inspectionBefore.repoId;
+    const prevHeadSha = inspectionBefore.headSha || "";
+    const prevBranch = inspectionBefore.currentBranch || "main";
+    const prevDetached = Boolean(inspectionBefore.detachedHead);
     const cleanRefArg = (val) => (val || "").replace(/^[◇≋↗⑂]\s*/u, "").trim();
     const formatCheckoutSummary = (branchLabel, stdoutText) => {
       const dirtyCount = stdoutText.split(/\r?\n/).filter((line) => /^[MADRCU]\t/.test(line)).length;
       return dirtyCount > 0 ? `\u5DF2\u5207\u6362\u5230 ${branchLabel}\uFF08\u4FDD\u7559 ${dirtyCount} \u4E2A\u672A\u63D0\u4EA4\u6539\u52A8\uFF09` : `\u5DF2\u5207\u6362\u5230 ${branchLabel}`;
+    };
+    const ensureCleanWorktree = (opLabel) => {
+      if ((inspectionBefore.workingTree?.total || 0) > 0) {
+        throw new Error(`\u6267\u884C\u300C${opLabel}\u300D\u524D\u5DE5\u4F5C\u533A\u4E0D\u80FD\u6709\u672A\u63D0\u4EA4\u6539\u52A8\uFF0C\u8BF7\u5148\u70B9\u51FB\u300C\u6682\u5B58\u300D\u6216\u63D0\u4EA4\u6539\u52A8\u3002`);
+      }
+    };
+    const resolveFullSha = async (refName) => {
+      const res = await runGit(repoRoot, ["rev-parse", "--verify", refName]);
+      return res.stdout.trim();
+    };
+    const buildConflictResponse = async (opLabel) => {
+      const [inProgress, updated2] = await Promise.all([
+        detectInProgressGitOp(repoRoot),
+        inspectLocalPath(repoRoot)
+      ]);
+      if (inProgress.kind) {
+        const msg = `${opLabel}\u9047\u5230\u4EE3\u7801\u51B2\u7A81\uFF08${inProgress.conflictedFiles.length} \u4E2A\u6587\u4EF6\uFF09\uFF0C\u8BF7\u89E3\u51B3\u540E\u7EE7\u7EED\uFF0C\u6216\u70B9\u300C\u4E2D\u6B62\u6062\u590D\u300D / \u8BA9 AI \u534F\u52A9\u5904\u7406\u3002`;
+        return {
+          content: [{ type: "text", text: msg }],
+          structuredContent: {
+            ok: false,
+            conflict: true,
+            inProgress,
+            message: msg,
+            local: updated2,
+            recentPaths: state.recentPaths
+          }
+        };
+      }
+      return null;
     };
     switch (args.action) {
       case "checkout": {
@@ -30830,6 +30974,15 @@ K3(
           const res = await runGit(repoRoot, ["checkout", target]);
           outputMsg = formatCheckoutSummary(target, res.stdout);
         }
+        if (prevHeadSha) {
+          recordCanvasUndo(repoId, {
+            label: `\u5207\u6362\u56DE ${prevDetached ? prevHeadSha.slice(0, 7) : prevBranch}`,
+            action: "checkout",
+            prevBranch,
+            prevDetached,
+            prevHeadSha
+          });
+        }
         break;
       }
       case "create_branch": {
@@ -30842,6 +30995,15 @@ K3(
           cmdArgs.push(sp);
         }
         await runGit(repoRoot, cmdArgs);
+        if (prevHeadSha) {
+          recordCanvasUndo(repoId, {
+            label: `\u5207\u56DE ${prevDetached ? prevHeadSha.slice(0, 7) : prevBranch}`,
+            action: "create_branch",
+            prevBranch,
+            prevDetached,
+            prevHeadSha
+          });
+        }
         outputMsg = `\u5DF2\u521B\u5EFA\u5E76\u5207\u6362\u5230\u5206\u652F ${branchName}`;
         break;
       }
@@ -30853,6 +31015,209 @@ K3(
         }
         const res = await runGit(repoRoot, ["branch", args.force ? "-D" : "-d", branchName]);
         outputMsg = (res.stdout || res.stderr).trim() || `\u5DF2\u5220\u9664\u5206\u652F ${branchName}`;
+        break;
+      }
+      case "move_branch": {
+        const branchName = cleanRefArg(args.target);
+        const destRef = cleanRefArg(args.startPoint);
+        if (!branchName || !destRef) throw new Error("\u7F3A\u5C11\u8981\u79FB\u52A8\u7684\u5206\u652F\u540D\u79F0\u6216\u76EE\u6807\u63D0\u4EA4");
+        const oldBranchSha = await resolveFullSha(`refs/heads/${branchName}`);
+        const destSha = await resolveFullSha(destRef);
+        if (oldBranchSha === destSha) {
+          outputMsg = `\u5206\u652F ${branchName} \u5DF2\u4F4D\u4E8E ${destSha.slice(0, 7)}`;
+          break;
+        }
+        if (!prevDetached && branchName === prevBranch) {
+          ensureCleanWorktree(`\u79FB\u52A8\u5F53\u524D\u5206\u652F ${branchName}`);
+          await runGit(repoRoot, ["reset", "--hard", destSha]);
+        } else {
+          await runGit(repoRoot, ["branch", "-f", branchName, destSha]);
+        }
+        recordCanvasUndo(repoId, {
+          label: `\u6062\u590D\u5206\u652F ${branchName} \u5230 ${oldBranchSha.slice(0, 7)}`,
+          action: "move_branch",
+          prevBranch,
+          prevDetached,
+          prevHeadSha,
+          movedBranch: branchName,
+          prevBranchSha: oldBranchSha
+        });
+        outputMsg = `\u5DF2\u5C06\u5206\u652F ${branchName} \u79FB\u52A8\u5230 ${destSha.slice(0, 7)}`;
+        break;
+      }
+      case "merge": {
+        const source = cleanRefArg(args.target);
+        if (!source) throw new Error("\u672A\u6307\u5B9A\u8981\u5408\u5E76\u7684\u6E90\u5206\u652F\u6216\u63D0\u4EA4");
+        const destBranch = cleanRefArg(args.intoBranch) || prevBranch;
+        if (prevDetached && !cleanRefArg(args.intoBranch)) {
+          throw new Error("\u5F53\u524D\u5904\u4E8E\u6E38\u79BB HEAD \u72B6\u6001\uFF0C\u8BF7\u5148\u5207\u6362\u5230\u76EE\u6807\u672C\u5730\u5206\u652F\u518D\u6267\u884C\u5408\u5E76");
+        }
+        const alreadyMerged = await runGit(repoRoot, ["merge-base", "--is-ancestor", source, `refs/heads/${destBranch}`], {
+          allowFailure: true
+        });
+        if (alreadyMerged.code === 0) {
+          throw new Error(`\u5206\u652F\u300C${destBranch}\u300D\u5DF2\u5305\u542B\u300C${source}\u300D\u7684\u5168\u90E8\u63D0\u4EA4\uFF0C\u65E0\u9700\u91CD\u590D\u5408\u5E76\u3002`);
+        }
+        ensureCleanWorktree("\u5408\u5E76 Merge");
+        if (destBranch !== prevBranch || prevDetached) {
+          await runGit(repoRoot, ["checkout", destBranch]);
+        }
+        const destBeforeSha = await resolveFullSha(`refs/heads/${destBranch}`);
+        const mergeArgs = ["merge", args.noFf === false ? "--ff" : "--no-ff", "--no-edit", source];
+        const res = await runGit(repoRoot, mergeArgs, { allowFailure: true });
+        if (res.code !== 0) {
+          const conflictRes = await buildConflictResponse(`\u5408\u5E76 ${source} \u2192 ${destBranch}`);
+          if (conflictRes) return conflictRes;
+          throw new Error((res.stderr || res.stdout || "Merge \u5931\u8D25").trim());
+        }
+        recordCanvasUndo(repoId, {
+          label: `\u64A4\u9500\u5408\u5E76 (${source} \u2192 ${destBranch})`,
+          action: "merge",
+          prevBranch,
+          prevDetached,
+          prevHeadSha,
+          movedBranch: destBranch,
+          prevBranchSha: destBeforeSha
+        });
+        outputMsg = `\u5DF2\u5C06 ${source} \u5408\u5E76\u5230 ${destBranch}`;
+        break;
+      }
+      case "rebase": {
+        const ontoRef = cleanRefArg(args.startPoint);
+        if (!ontoRef) throw new Error("\u672A\u6307\u5B9A Rebase \u76EE\u6807\u57FA\u51C6\u5206\u652F\u6216\u63D0\u4EA4");
+        const targetBranch = cleanRefArg(args.target) || prevBranch;
+        if (prevDetached && !cleanRefArg(args.target)) {
+          throw new Error("\u5F53\u524D\u5904\u4E8E\u6E38\u79BB HEAD \u72B6\u6001\uFF0C\u8BF7\u5148\u6307\u5B9A\u8981\u53D8\u57FA\u7684\u5206\u652F");
+        }
+        const alreadyBased = await runGit(repoRoot, ["merge-base", "--is-ancestor", ontoRef, `refs/heads/${targetBranch}`], {
+          allowFailure: true
+        });
+        if (alreadyBased.code === 0) {
+          throw new Error(`\u5206\u652F\u300C${targetBranch}\u300D\u5DF2\u7ECF\u5728\u300C${ontoRef}\u300D\u7684\u57FA\u7840\u4E0A\uFF0C\u65E0\u9700\u6267\u884C\u53D8\u57FA\uFF08Rebase\uFF09\u3002`);
+        }
+        ensureCleanWorktree("\u53D8\u57FA Rebase");
+        if (targetBranch !== prevBranch || prevDetached) {
+          await runGit(repoRoot, ["checkout", targetBranch]);
+        }
+        const targetBeforeSha = await resolveFullSha(`refs/heads/${targetBranch}`);
+        const res = await runGit(repoRoot, ["-c", "core.editor=true", "rebase", ontoRef], {
+          allowFailure: true,
+          timeoutMs: 45e3
+        });
+        if (res.code !== 0) {
+          const conflictRes = await buildConflictResponse(`\u53D8\u57FA ${targetBranch} \u2192 ${ontoRef}`);
+          if (conflictRes) return conflictRes;
+          throw new Error((res.stderr || res.stdout || "Rebase \u5931\u8D25").trim());
+        }
+        recordCanvasUndo(repoId, {
+          label: `\u64A4\u9500 Rebase (${targetBranch})`,
+          action: "rebase",
+          prevBranch,
+          prevDetached,
+          prevHeadSha,
+          movedBranch: targetBranch,
+          prevBranchSha: targetBeforeSha
+        });
+        outputMsg = `\u5DF2\u5C06 ${targetBranch} \u53D8\u57FA\uFF08Rebase\uFF09\u5230 ${ontoRef} \u4E4B\u540E`;
+        break;
+      }
+      case "cherry_pick": {
+        const commitSha = cleanRefArg(args.target);
+        if (!commitSha) throw new Error("\u672A\u6307\u5B9A\u8981\u6458\u53D6\u7684\u63D0\u4EA4");
+        const destBranch = cleanRefArg(args.intoBranch) || prevBranch;
+        if (prevDetached && !cleanRefArg(args.intoBranch)) {
+          throw new Error("\u5F53\u524D\u5904\u4E8E\u6E38\u79BB HEAD \u72B6\u6001\uFF0C\u8BF7\u5148\u5207\u6362\u5230\u76EE\u6807\u5206\u652F\u518D\u6458\u53D6\u63D0\u4EA4");
+        }
+        const alreadyContained = await runGit(repoRoot, ["merge-base", "--is-ancestor", commitSha, `refs/heads/${destBranch}`], {
+          allowFailure: true
+        });
+        if (alreadyContained.code === 0) {
+          throw new Error(`\u5206\u652F\u300C${destBranch}\u300D\u5DF2\u5305\u542B\u63D0\u4EA4 ${commitSha.slice(0, 7)}\uFF0C\u65E0\u9700\u91CD\u590D\u6458\u53D6\uFF08Cherry-pick\uFF09\u3002`);
+        }
+        ensureCleanWorktree("\u6458\u53D6\u63D0\u4EA4 Cherry-pick");
+        if (destBranch !== prevBranch || prevDetached) {
+          await runGit(repoRoot, ["checkout", destBranch]);
+        }
+        const destBeforeSha = await resolveFullSha(`refs/heads/${destBranch}`);
+        const res = await runGit(repoRoot, ["cherry-pick", commitSha], { allowFailure: true });
+        if (res.code !== 0) {
+          const conflictRes = await buildConflictResponse(`Cherry-pick ${commitSha.slice(0, 7)}`);
+          if (conflictRes) return conflictRes;
+          throw new Error((res.stderr || res.stdout || "Cherry-pick \u5931\u8D25").trim());
+        }
+        recordCanvasUndo(repoId, {
+          label: `\u64A4\u9500 Cherry-pick (${commitSha.slice(0, 7)})`,
+          action: "cherry_pick",
+          prevBranch,
+          prevDetached,
+          prevHeadSha,
+          movedBranch: destBranch,
+          prevBranchSha: destBeforeSha
+        });
+        outputMsg = `\u5DF2\u5C06\u63D0\u4EA4 ${commitSha.slice(0, 7)} \u6458\u53D6\u5230 ${destBranch}`;
+        break;
+      }
+      case "abort_in_progress": {
+        const inProgress = await detectInProgressGitOp(repoRoot);
+        if (!inProgress.kind) {
+          outputMsg = "\u5F53\u524D\u6CA1\u6709\u8FDB\u884C\u4E2D\u7684\u5408\u5E76\u6216\u53D8\u57FA\u64CD\u4F5C";
+          break;
+        }
+        if (inProgress.kind === "rebase") await runGit(repoRoot, ["rebase", "--abort"]);
+        else if (inProgress.kind === "merge") await runGit(repoRoot, ["merge", "--abort"]);
+        else await runGit(repoRoot, ["cherry-pick", "--abort"]);
+        outputMsg = "\u5DF2\u4E2D\u6B62\u5F53\u524D\u51B2\u7A81\u64CD\u4F5C\u5E76\u6062\u590D\u5230\u64CD\u4F5C\u524D\u72B6\u6001";
+        break;
+      }
+      case "continue_in_progress": {
+        const inProgress = await detectInProgressGitOp(repoRoot);
+        if (!inProgress.kind) {
+          outputMsg = "\u5F53\u524D\u6CA1\u6709\u5F85\u7EE7\u7EED\u7684\u5408\u5E76\u6216\u53D8\u57FA\u64CD\u4F5C";
+          break;
+        }
+        if (inProgress.conflictedFiles.length > 0) {
+          throw new Error(`\u4ECD\u6709 ${inProgress.conflictedFiles.length} \u4E2A\u51B2\u7A81\u6587\u4EF6\u672A\u6807\u8BB0\u89E3\u51B3\uFF1A${inProgress.conflictedFiles.slice(0, 4).join(", ")}`);
+        }
+        const subCmd = inProgress.kind === "rebase" ? ["rebase", "--continue"] : inProgress.kind === "merge" ? ["merge", "--continue"] : ["cherry-pick", "--continue"];
+        const res = await runGit(repoRoot, ["-c", "core.editor=true", ...subCmd], { allowFailure: true });
+        if (res.code !== 0) {
+          const conflictRes = await buildConflictResponse("\u7EE7\u7EED\u64CD\u4F5C");
+          if (conflictRes) return conflictRes;
+          throw new Error((res.stderr || res.stdout || "\u7EE7\u7EED\u64CD\u4F5C\u5931\u8D25").trim());
+        }
+        outputMsg = "\u5DF2\u5B8C\u6210\u5408\u5E76/\u53D8\u57FA\u64CD\u4F5C";
+        break;
+      }
+      case "undo_canvas_action": {
+        const stack = state.canvasUndoMap[repoId] ?? [];
+        const entry = stack[0];
+        if (!entry) throw new Error("\u6682\u65E0\u53EF\u64A4\u9500\u7684\u753B\u5E03\u64CD\u4F5C\u8BB0\u5F55");
+        const inProgress = await detectInProgressGitOp(repoRoot);
+        if (inProgress.kind) {
+          throw new Error("\u5F53\u524D\u6B63\u5904\u4E8E\u51B2\u7A81\u72B6\u6001\uFF0C\u8BF7\u5148\u70B9\u51FB\u300C\u4E2D\u6B62\u6062\u590D (--abort)\u300D");
+        }
+        const needsHeadChange = entry.prevHeadSha !== prevHeadSha || entry.prevBranch !== prevBranch || entry.prevDetached !== prevDetached;
+        if (needsHeadChange) {
+          ensureCleanWorktree("\u64A4\u9500\u4E0A\u4E00\u6B65");
+        }
+        if (entry.movedBranch && entry.prevBranchSha) {
+          if (!prevDetached && entry.movedBranch === prevBranch) {
+            await runGit(repoRoot, ["reset", "--hard", entry.prevBranchSha]);
+          } else {
+            await runGit(repoRoot, ["branch", "-f", entry.movedBranch, entry.prevBranchSha]);
+          }
+        }
+        if (entry.prevDetached) {
+          await runGit(repoRoot, ["checkout", entry.prevHeadSha]);
+        } else {
+          const curAfter = await runGit(repoRoot, ["symbolic-ref", "--quiet", "--short", "HEAD"], { allowFailure: true });
+          if (curAfter.stdout.trim() !== entry.prevBranch) {
+            await runGit(repoRoot, ["checkout", entry.prevBranch]);
+          }
+        }
+        state.canvasUndoMap[repoId] = stack.slice(1);
+        saveState();
+        outputMsg = `\u5DF2\u6267\u884C\uFF1A${entry.label}`;
         break;
       }
       case "fetch": {
