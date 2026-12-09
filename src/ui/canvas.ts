@@ -1,5 +1,6 @@
 import { escapeHtml, shortSha } from "./render-github";
 import { triggerForceFeedback } from "./tactile";
+import type { Transport } from "./transport";
 
 export interface CanvasCommit {
   oid: string;
@@ -369,6 +370,22 @@ export class InteractiveGitCanvas {
   public setData(data: CanvasData): void {
     this.data = data;
     this.render();
+  }
+
+  public async loadFromTransport(
+    transport: Pick<Transport, "invoke">,
+    repositoryId: string,
+    repoPath?: string,
+    limit = 26
+  ): Promise<CanvasData> {
+    const res = await transport.invoke<{ data: CanvasData }>("app_local_graph_op", {
+      op: "canvas_data",
+      repositoryId,
+      ...(repoPath ? { repoPath } : {}),
+      limit
+    });
+    this.setData(res.data);
+    return res.data;
   }
 
   public setThemeChanged(): void {

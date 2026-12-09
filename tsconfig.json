@@ -11,6 +11,7 @@
     "baseUrl": ".",
     "paths": {
       "@web-git-graph/protocol": ["./vendor/web-git-graph/protocol/src/index.ts"],
+      "@web-git-graph/protocol/http": ["./vendor/web-git-graph/protocol/src/http.ts"],
       "@web-git-graph/web": ["./vendor/web-git-graph/web/src/index.ts"],
       "@web-git-graph/web/register": ["./vendor/web-git-graph/web/src/register.ts"],
       "@web-git-graph/web/providers/github": ["./vendor/web-git-graph/web/src/providers/github.ts"],

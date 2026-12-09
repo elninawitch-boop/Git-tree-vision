@@ -9,14 +9,12 @@ import type {
   GitGraphPage,
   GitGraphRevision
 } from "@web-git-graph/protocol";
-import { App, applyDocumentTheme, applyHostFonts } from "@modelcontextprotocol/ext-apps";
-import { z } from "zod";
+import { createTransport, type Transport } from "./transport";
 
 import "./styles.css";
 import {
   InteractiveGitCanvas,
   type CanvasActionPayload,
-  type CanvasData,
   type CanvasInProgress
 } from "./canvas";
 import {
@@ -35,34 +33,15 @@ import {
 } from "./tactile";
 
 /* ==========================================================
-   MCP APP CONNECTION & CALL HELPER
+   HOST-AGNOSTIC TRANSPORT & <web-git-graph> PROVIDERS
    ========================================================== */
-const app = new App(
-  { name: "Git Graph", version: "1.0.0" },
-  {}
-);
-
-async function callServer<T = any>(name: string, args: Record<string, unknown> = {}): Promise<T> {
-  const res = await app.callServerTool({ name, arguments: args });
-  if (res.isError) {
-    const errText =
-      res.content
-        ?.map((c: any) => ("text" in c ? c.text : ""))
-        .filter(Boolean)
-        .join("\n") || "调用插件服务失败";
-    throw new Error(errText);
-  }
-  return (res.structuredContent ?? {}) as T;
-}
+const transport: Transport = createTransport();
 
 function cleanRefText(value?: string): string {
   return (value || "").replace(/^[◇≋↗⑂]\s*/u, "").trim();
 }
 
-/* ==========================================================
-   CUSTOM <web-git-graph> PROVIDERS OVER MCP TOOLS
-   ========================================================== */
-class McpLocalGitGraphProvider implements GitGraphProvider {
+class TransportLocalGitGraphProvider implements GitGraphProvider {
   constructor(
     private readonly repositoryId: string,
     private readonly repoPath?: string
@@ -72,7 +51,7 @@ class McpLocalGitGraphProvider implements GitGraphProvider {
     op: "capabilities" | "history" | "details" | "compare" | "diff",
     extra: Record<string, unknown> = {}
   ): Promise<T> {
-    const res = await callServer<{ data: T }>("app_local_graph_op", {
+    const res = await transport.invoke<{ data: T }>("app_local_graph_op", {
       op,
       repositoryId: this.repositoryId,
       ...(this.repoPath ? { repoPath: this.repoPath } : {}),
@@ -109,7 +88,7 @@ class McpLocalGitGraphProvider implements GitGraphProvider {
   }
 }
 
-class McpRemoteGitGraphProvider implements GitGraphProvider {
+class TransportRemoteGitGraphProvider implements GitGraphProvider {
   private firstLoadReset: boolean;
   constructor(
     private readonly repoSlug: string,
@@ -119,7 +98,7 @@ class McpRemoteGitGraphProvider implements GitGraphProvider {
   }
 
   async getCapabilities(): Promise<GitGraphCapabilities> {
-    const res = await callServer<{ data: GitGraphCapabilities }>("app_remote_github", {
+    const res = await transport.invoke<{ data: GitGraphCapabilities }>("app_remote_github", {
       op: "graph_capabilities",
       repo: this.repoSlug
     });
@@ -130,7 +109,7 @@ class McpRemoteGitGraphProvider implements GitGraphProvider {
     const { signal: _sig, ...serializable } = request ?? {};
     const reset = this.firstLoadReset;
     this.firstLoadReset = false;
-    const res = await callServer<{ data: GitGraphPage }>("app_remote_github", {
+    const res = await transport.invoke<{ data: GitGraphPage }>("app_remote_github", {
       op: "graph_history",
       repo: this.repoSlug,
       resetCache: reset,
@@ -140,7 +119,7 @@ class McpRemoteGitGraphProvider implements GitGraphProvider {
   }
 
   async getCommitDetails(_repoId: string | undefined, revision: GitGraphRevision): Promise<GitGraphCommitDetails> {
-    const res = await callServer<{ data: GitGraphCommitDetails }>("app_remote_github", {
+    const res = await transport.invoke<{ data: GitGraphCommitDetails }>("app_remote_github", {
       op: "graph_details",
       repo: this.repoSlug,
       revision
@@ -149,7 +128,7 @@ class McpRemoteGitGraphProvider implements GitGraphProvider {
   }
 
   async compare(_repoId: string | undefined, base: GitGraphRevision, head: GitGraphRevision): Promise<GitGraphComparison> {
-    const res = await callServer<{ data: GitGraphComparison }>("app_remote_github", {
+    const res = await transport.invoke<{ data: GitGraphComparison }>("app_remote_github", {
       op: "graph_compare",
       repo: this.repoSlug,
       base,
@@ -164,7 +143,7 @@ class McpRemoteGitGraphProvider implements GitGraphProvider {
     head: GitGraphRevision,
     path: string
   ): Promise<GitGraphFileDiff> {
-    const res = await callServer<{ data: GitGraphFileDiff }>("app_remote_github", {
+    const res = await transport.invoke<{ data: GitGraphFileDiff }>("app_remote_github", {
       op: "graph_diff",
       repo: this.repoSlug,
       base,
@@ -246,6 +225,7 @@ let activeFeedPage = 1;
 let selectedCommit: GitGraphCommit | null = null;
 let canSendMessage = false;
 let canUpdateContext = false;
+let canOpenHostFile = false;
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -267,7 +247,7 @@ function showToast(msg: string, isError = false): void {
 
 function applyPureBlackOrWhiteTheme(theme: "dark" | "light"): void {
   currentTheme = theme;
-  applyDocumentTheme(theme);
+  transport.applyTheme(theme);
   if (theme === "dark") {
     document.body.classList.add("dark");
   } else {
@@ -438,7 +418,7 @@ function renderLocalState(local: any, mountGraphIfChanged = true): void {
   if (mountGraphIfChanged && local.repoId) {
     if (currentLocalRepoId !== local.repoId || !localGraphEl.provider) {
       currentLocalRepoId = local.repoId;
-      localGraphEl.provider = new McpLocalGitGraphProvider(local.repoId, local.resolvedPath);
+      localGraphEl.provider = new TransportLocalGitGraphProvider(local.repoId, local.resolvedPath);
     } else {
       localGraphEl.refresh();
     }
@@ -475,15 +455,9 @@ const localCanvas = new InteractiveGitCanvas(localCanvasWrap, {
   onAskAiConflict: (inProgress: CanvasInProgress) => {
     const files = inProgress.conflictedFiles.join(", ") || "(请在工作区检查冲突状态)";
     if (canSendMessage) {
-      void app.sendMessage({
-        role: "user",
-        content: [
-          {
-            type: "text",
-            text: `我在仓库 ${localState?.resolvedPath || ""} 执行 ${inProgress.kind || "git"} 时遇到了代码冲突，冲突文件：${files}。请帮我查看并解决这些冲突，完成后我再点击「继续完成」。`
-          }
-        ]
-      });
+      void transport.sendMessage(
+        `我在仓库 ${localState?.resolvedPath || ""} 执行 ${inProgress.kind || "git"} 时遇到了代码冲突，冲突文件：${files}。请帮我查看并解决这些冲突，完成后我再点击「继续完成」。`
+      );
     } else {
       showToast(`请先在编辑器解决冲突文件：${files}，再点「继续完成」`, true);
     }
@@ -503,13 +477,7 @@ const localCanvas = new InteractiveGitCanvas(localCanvasWrap, {
 async function loadLocalCanvasData(): Promise<void> {
   if (!localState?.isGitRepo || !localState?.repoId) return;
   try {
-    const res = await callServer<{ data: CanvasData }>("app_local_graph_op", {
-      op: "canvas_data",
-      repositoryId: localState.repoId,
-      repoPath: localState.resolvedPath,
-      limit: 26
-    });
-    localCanvas.setData(res.data);
+    await localCanvas.loadFromTransport(transport, localState.repoId, localState.resolvedPath, 26);
   } catch (err: any) {
     showToast(err?.message || String(err), true);
   }
@@ -582,7 +550,7 @@ async function selectLocalPath(targetPath: string, withRecoil = true): Promise<v
   const trimmed = targetPath.trim();
   if (!trimmed) return;
   try {
-    const res = await callServer("app_select_local_repo", { path: trimmed });
+    const res = await transport.invoke("app_select_local_repo", { path: trimmed });
     if (res.recentPaths) populateRecentPaths(res.recentPaths);
     if (res.recentRemotes) populateRecentRemotes(res.recentRemotes);
     activeMode = "local";
@@ -632,7 +600,7 @@ async function runLocalGitAction(
     ...(opts.intoBranch !== undefined ? { intoBranch: cleanRefText(opts.intoBranch) } : {})
   };
   try {
-    const res = await callServer("app_git_action", {
+    const res = await transport.invoke("app_git_action", {
       path: repoPath,
       action,
       ...sanitizedOpts
@@ -662,11 +630,11 @@ async function loadRemoteView(forceRefresh = false): Promise<void> {
     if (remoteSubView === "graph") {
       if (currentRemoteLoadedGraph !== slug || forceRefresh) {
         currentRemoteLoadedGraph = slug;
-        remoteGraphEl.provider = new McpRemoteGitGraphProvider(slug, forceRefresh);
+        remoteGraphEl.provider = new TransportRemoteGitGraphProvider(slug, forceRefresh);
       }
     } else if (remoteSubView === "commits") {
       remoteCommitsWrap.innerHTML = `<div style="padding:32px;text-align:center;color:var(--wb-muted);">正在从 GitHub 加载提交流…</div>`;
-      const res = await callServer("app_remote_github", {
+      const res = await transport.invoke("app_remote_github", {
         op: "commits_feed",
         repo: slug,
         ref: activeFeedBranch,
@@ -693,15 +661,9 @@ async function loadRemoteView(forceRefresh = false): Promise<void> {
         },
         onAskAi: canSendMessage
           ? (sha, title) => {
-              void app.sendMessage({
-                role: "user",
-                content: [
-                  {
-                    type: "text",
-                    text: `请帮我分析 GitHub 仓库 ${slug} 的提交 ${sha.slice(0, 7)}（"${title}"）的主要变更和影响。`
-                  }
-                ]
-              });
+              void transport.sendMessage(
+                `请帮我分析 GitHub 仓库 ${slug} 的提交 ${sha.slice(0, 7)}（"${title}"）的主要变更和影响。`
+              );
             }
           : undefined
       });
@@ -709,7 +671,7 @@ async function loadRemoteView(forceRefresh = false): Promise<void> {
       remoteDiffWrap.innerHTML = `<div style="padding:32px;text-align:center;color:var(--wb-muted);">正在加载 GitHub Diff 对比数据…</div>`;
       const baseVal = diffBaseInput.value.trim();
       const headVal = diffHeadInput.value.trim() || "HEAD";
-      const res = await callServer("app_remote_github", {
+      const res = await transport.invoke("app_remote_github", {
         op: "commit_diff",
         repo: slug,
         ...(baseVal ? { base: baseVal, head: headVal } : { sha: headVal })
@@ -741,7 +703,7 @@ async function switchMode(mode: "local" | "remote", triggerLoad = true): Promise
       (!localGraphEl.provider || currentLocalRepoId !== localState.repoId)
     ) {
       currentLocalRepoId = localState.repoId;
-      localGraphEl.provider = new McpLocalGitGraphProvider(localState.repoId, localState.resolvedPath);
+      localGraphEl.provider = new TransportLocalGitGraphProvider(localState.repoId, localState.resolvedPath);
     }
     if (triggerLoad) {
       const targetPath = localState?.resolvedPath || localPathInput.value.trim();
@@ -749,7 +711,7 @@ async function switchMode(mode: "local" | "remote", triggerLoad = true): Promise
         await selectLocalPath(targetPath, false);
       } else {
         try {
-          const stateRes = await callServer("app_get_state", {});
+          const stateRes = await transport.invoke("app_get_state", {});
           hydrateBundle(stateRes);
         } catch (err: any) {
           showToast(err?.message || String(err), true);
@@ -790,7 +752,7 @@ async function openFolderBrowserModal(startPath?: string): Promise<void> {
     modalBox.querySelector("#mdl-close")?.addEventListener("click", closeModal);
 
     try {
-      const data = await callServer("app_browse_dirs", { path: dirPath });
+      const data = await transport.invoke("app_browse_dirs", { path: dirPath });
       modalBox.innerHTML = `
         <div class="wb-modal-header">
           <span>浏览本地目录</span>
@@ -934,7 +896,7 @@ async function openLocalRichDiffModal(headOid: string, baseOid?: string): Promis
   modalBox.className = "wb-modal wide";
   modalBox.innerHTML = `
     <div class="wb-modal-header">
-      <span>详尽代码对比视图 (MCP Apps Diff)</span>
+      <span>详尽代码对比视图 (Rich Diff)</span>
       <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" id="rd-close">✕</button>
     </div>
     <div class="wb-modal-body" id="rd-body" style="padding:0;">
@@ -944,7 +906,7 @@ async function openLocalRichDiffModal(headOid: string, baseOid?: string): Promis
   modalBox.querySelector("#rd-close")?.addEventListener("click", closeModal);
 
   try {
-    const res = await callServer("app_local_graph_op", {
+    const res = await transport.invoke("app_local_graph_op", {
       op: "rich_diff",
       repositoryId: currentLocalRepoId,
       ...(localState?.resolvedPath ? { repoPath: localState.resolvedPath } : {}),
@@ -984,7 +946,7 @@ function openTokenModal(): void {
   modalBox.querySelector("#tk-save")?.addEventListener("click", async () => {
     const val = modalBox.querySelector<HTMLInputElement>("#tk-input")?.value || "";
     closeModal();
-    await callServer("app_remote_github", { op: "save_token", token: val });
+    await transport.invoke("app_remote_github", { op: "save_token", token: val });
     showToast(val.trim() ? "已保存 GitHub Token" : "已清除已保存的 GitHub Token");
     if (activeMode === "remote") void loadRemoteView(true);
   });
@@ -1128,7 +1090,8 @@ function bindGraphEvents(graphEl: WebGitGraphElement, isLocal: boolean): void {
     graphEl.addEventListener("gitgraph-refresh", () => {
       const targetPath = localState?.resolvedPath;
       if (!targetPath) return;
-      void callServer("app_select_local_repo", { path: targetPath })
+      void transport
+        .invoke("app_select_local_repo", { path: targetPath })
         .then((res) => {
           if (res.recentPaths) populateRecentPaths(res.recentPaths);
           if (res.local) renderLocalState(res.local, false);
@@ -1153,30 +1116,27 @@ function bindGraphEvents(graphEl: WebGitGraphElement, isLocal: boolean): void {
     selectionFooter.hidden = false;
   });
 
-  // Open file in Antigravity's native file tab on double-click / modifier or let inline diff work cleanly
+  // Open file in the host IDE editor on double-click / modifier or let inline diff work cleanly
   graphEl.addEventListener("gitgraph-file-open", (ev) => {
     if (!isLocal || !localState?.resolvedPath) return;
-    // Also offer a quick toast action to open the file directly in Antigravity's side pane editor!
     const relPath = ev.detail.change.path;
     const fullWinPath = `${localState.resolvedPath.replace(/\\/g, "/")}/${relPath.replace(/^\/+/, "")}`;
     const fileUri = /^[a-zA-Z]:\//.test(fullWinPath) ? `file:///${fullWinPath}` : `file://${fullWinPath}`;
     toastBar.className = "wb-toast";
     toastBar.innerHTML = `
       <span>正在查看变更: <code>${escapeHtml(relPath)}</code></span>
-      <button type="button" class="wb-btn wb-btn-secondary wb-btn-xs spring-btn" id="open-host-file">在编辑器打开文件 ↗</button>
+      ${
+        canOpenHostFile
+          ? `<button type="button" class="wb-btn wb-btn-secondary wb-btn-xs spring-btn" id="open-host-file">在编辑器打开文件 ↗</button>`
+          : ""
+      }
     `;
     toastBar.hidden = false;
     toastBar.querySelector("#open-host-file")?.addEventListener("click", async () => {
       try {
-        await app.request(
-          {
-            method: "com.google.antigravity/toggle-aux-pane",
-            params: { tabType: "fileView", uri: fileUri }
-          },
-          z.object({ isError: z.boolean().optional() }).passthrough()
-        );
+        await transport.openHostFile(fileUri);
       } catch {
-        showToast("当前全屏视图无侧边栏，请在对话侧边面板中使用打开文件功能", true);
+        showToast("当前全屏视图无侧边栏，请在侧边面板中使用打开文件功能", true);
       }
     });
   });
@@ -1227,7 +1187,7 @@ function bindGraphEvents(graphEl: WebGitGraphElement, isLocal: boolean): void {
        ${
          canSendMessage
            ? `<button type="button" class="wb-ctx-item spring-btn" id="ctx-ask">
-                <span>让 Antigravity 分析此提交</span>
+                <span>让 AI 分析此提交</span>
               </button>`
            : ""
        }
@@ -1288,28 +1248,17 @@ function bindGraphEvents(graphEl: WebGitGraphElement, isLocal: boolean): void {
 
 async function attachCommitToContext(commit: GitGraphCommit, isLocal: boolean): Promise<void> {
   const repoLabel = isLocal ? localState?.resolvedPath || "local repo" : activeRemoteSlug;
-  await app.updateModelContext({
-    content: [
-      {
-        type: "text",
-        text: `[Git Commit Context]\nRepository: ${repoLabel}\nCommit: ${commit.oid}\nAuthor: ${commit.author?.name || "Unknown"}\nDate: ${commit.authoredAt || commit.committedAt || ""}\nMessage:\n${commit.message}`
-      }
-    ]
-  });
+  await transport.updateModelContext(
+    `[Git Commit Context]\nRepository: ${repoLabel}\nCommit: ${commit.oid}\nAuthor: ${commit.author?.name || "Unknown"}\nDate: ${commit.authoredAt || commit.committedAt || ""}\nMessage:\n${commit.message}`
+  );
   showToast(`已将提交 ${shortSha(commit.oid)} 附加到下一条消息上下文`);
 }
 
 async function askAiAboutCommit(commit: GitGraphCommit, isLocal: boolean): Promise<void> {
   const repoLabel = isLocal ? `本地仓库 ${localState?.resolvedPath}` : `GitHub 仓库 ${activeRemoteSlug}`;
-  await app.sendMessage({
-    role: "user",
-    content: [
-      {
-        type: "text",
-        text: `请帮我查看并解读 ${repoLabel} 中的提交 ${commit.oid.slice(0, 8)}（"${commit.message.split("\n")[0]}"）所做的具体改动。`
-      }
-    ]
-  });
+  await transport.sendMessage(
+    `请帮我查看并解读 ${repoLabel} 中的提交 ${commit.oid.slice(0, 8)}（"${commit.message.split("\n")[0]}"）所做的具体改动。`
+  );
 }
 
 /* ==========================================================
@@ -1483,7 +1432,8 @@ function hydrateBundle(bundle: any): void {
   ) {
     // Replayed historical tool results from prior sessions may have stale branch pills;
     // quietly refresh branch metadata without re-triggering a duplicate graph load.
-    void callServer("app_select_local_repo", { path: bundle.local.resolvedPath })
+    void transport
+      .invoke("app_select_local_repo", { path: bundle.local.resolvedPath })
       .then((res) => {
         if (res.recentPaths) populateRecentPaths(res.recentPaths);
         if (res.local && activeMode === "local") renderLocalState(res.local, false);
@@ -1494,42 +1444,29 @@ function hydrateBundle(bundle: any): void {
   }
 }
 
-app.ontoolresult = (result) => {
-  if (result.structuredContent) {
-    hydrateBundle(result.structuredContent);
-  }
-};
-
-app.onhostcontextchanged = (ctx) => {
-  if (ctx.theme && !userOverrodeTheme) {
-    applyPureBlackOrWhiteTheme(ctx.theme === "light" ? "light" : "dark");
-  }
-  if (ctx.styles?.css?.fonts) {
-    applyHostFonts(ctx.styles.css.fonts);
-  }
-};
-
 async function boot(): Promise<void> {
-  await app.connect();
-  const caps = app.getHostCapabilities();
-  canSendMessage = Boolean(caps?.message);
-  canUpdateContext = Boolean(caps?.updateModelContext);
+  const { capabilities, initialContext } = await transport.connect({
+    onHydrate: (bundle) => {
+      hydrateBundle(bundle);
+    },
+    onContextChange: (ctx) => {
+      if (ctx.theme && !userOverrodeTheme) {
+        applyPureBlackOrWhiteTheme(ctx.theme);
+      }
+    }
+  });
 
-  const ctx = app.getHostContext();
-  if (ctx?.theme) {
-    applyPureBlackOrWhiteTheme(ctx.theme === "light" ? "light" : "dark");
-  } else {
-    applyPureBlackOrWhiteTheme("dark");
-  }
-  if (ctx?.styles?.css?.fonts) {
-    applyHostFonts(ctx.styles.css.fonts);
-  }
+  canSendMessage = capabilities.canSendMessage;
+  canUpdateContext = capabilities.canUpdateContext;
+  canOpenHostFile = capabilities.canOpenHostFile;
 
-  // Fallback if launched without immediate ontoolresult payload
+  applyPureBlackOrWhiteTheme(initialContext.theme ?? "dark");
+
+  // Fallback if launched without immediate hydration payload
   setTimeout(async () => {
     if (!hydrated) {
       try {
-        const fallback = await callServer("app_get_state", {});
+        const fallback = await transport.invoke("app_get_state", {});
         if (!hydrated) hydrateBundle(fallback);
       } catch (err: any) {
         showToast(err?.message || String(err), true);
