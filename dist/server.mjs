@@ -28793,7 +28793,7 @@ function N3(Z, $, J, X, V) {
 }
 
 // src/core/git-actions.ts
-import { execFile as execFile2 } from "node:child_process";
+import { execFile as execFile2, spawn as spawn2 } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -30096,7 +30096,8 @@ var LOCAL_GRAPH_OP_NAMES = [
   "compare",
   "diff",
   "rich_diff",
-  "canvas_data"
+  "canvas_data",
+  "status_files"
 ];
 var GIT_ACTION_NAMES = [
   "checkout",
@@ -30113,7 +30114,11 @@ var GIT_ACTION_NAMES = [
   "pull",
   "stash_push",
   "stash_pop",
-  "init"
+  "init",
+  "commit",
+  "push",
+  "open_terminal",
+  "run_terminal_command"
 ];
 var REMOTE_GITHUB_OP_NAMES = [
   "graph_capabilities",
@@ -30163,7 +30168,8 @@ async function runGit(cwd, args, options = {}) {
       encoding: "utf8",
       windowsHide: true,
       timeout: options.timeoutMs ?? 3e4,
-      maxBuffer: 4 * 1024 * 1024
+      maxBuffer: 4 * 1024 * 1024,
+      ...options.env ? { env: options.env } : {}
     });
     return { code: 0, stdout: res.stdout, stderr: res.stderr };
   } catch (err) {
@@ -30370,11 +30376,17 @@ var GitWorkbenchEngine = class {
     const currentBranch = symName || (headSha ? `DETACHED@${headSha.slice(0, 7)}` : "main");
     const localBranches = headsRes.stdout.split("\n").map((l) => l.trim()).filter(Boolean).map((line) => {
       const [name, sha, upstream, track] = line.split("	");
+      const aheadMatch = track ? /ahead (\d+)/.exec(track) : null;
+      const behindMatch = track ? /behind (\d+)/.exec(track) : null;
+      const ahead = aheadMatch ? Number(aheadMatch[1]) : void 0;
+      const behind = behindMatch ? Number(behindMatch[1]) : void 0;
       return {
         name: name || "",
         sha: sha || "",
         ...upstream ? { upstream } : {},
         ...track ? { track } : {},
+        ...ahead !== void 0 ? { ahead } : {},
+        ...behind !== void 0 ? { behind } : {},
         isCurrent: name === symName
       };
     }).filter((b) => b.name);
@@ -30730,6 +30742,65 @@ var GitWorkbenchEngine = class {
       undoTop: undoStack[0] ? { id: undoStack[0].id, label: undoStack[0].label, action: undoStack[0].action } : null
     };
   }
+  async buildWorkingTreeStatus(repoRoot) {
+    const inspection = await this.inspectLocalPath(repoRoot);
+    if (!inspection.isGitRepo || !inspection.repoId) {
+      throw new Error(`\u76EE\u6807\u76EE\u5F55\u4E0D\u662F Git \u4ED3\u5E93: ${repoRoot}`);
+    }
+    const statusRes = await runGit(
+      inspection.resolvedPath,
+      ["status", "--porcelain=v1", "-z", "-uall"],
+      { allowFailure: true }
+    );
+    const tokens = statusRes.stdout.split("\0");
+    const files = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const entry = tokens[i];
+      if (!entry || entry.length < 4) continue;
+      const X = entry[0];
+      const Y2 = entry[1];
+      const filePath = entry.slice(3);
+      let origPath;
+      if (X === "R" || Y2 === "R" || X === "C" || Y2 === "C") {
+        if (i + 1 < tokens.length) {
+          origPath = tokens[i + 1];
+          i++;
+        }
+      }
+      const untracked = X === "?" && Y2 === "?";
+      const staged = !untracked && X !== " ";
+      const unstaged = !untracked && Y2 !== " ";
+      const isConflict = X === "U" || Y2 === "U" || X === "A" && Y2 === "A" || X === "D" && Y2 === "D";
+      let statusLabel = "\u4FEE\u6539";
+      if (isConflict) statusLabel = "\u51B2\u7A81";
+      else if (untracked) statusLabel = "\u672A\u8DDF\u8E2A";
+      else if (X === "R" || Y2 === "R") statusLabel = "\u91CD\u547D\u540D";
+      else if (X === "D" || Y2 === "D") statusLabel = "\u5220\u9664";
+      else if (X === "A" || Y2 === "A") statusLabel = "\u65B0\u589E";
+      files.push({
+        path: filePath,
+        ...origPath ? { origPath } : {},
+        indexStatus: X,
+        worktreeStatus: Y2,
+        staged,
+        unstaged,
+        untracked,
+        statusLabel
+      });
+    }
+    const activeBranch = inspection.localBranches?.find((b) => b.isCurrent);
+    return {
+      repoRoot: inspection.resolvedPath,
+      currentBranch: inspection.currentBranch || "main",
+      detachedHead: Boolean(inspection.detachedHead),
+      ...activeBranch?.upstream ? { upstream: activeBranch.upstream } : {},
+      ahead: activeBranch?.ahead ?? 0,
+      behind: activeBranch?.behind ?? 0,
+      remotes: inspection.remotes ?? [],
+      hasGithubToken: Boolean(this.getEffectiveToken()),
+      files
+    };
+  }
   async localGraphOp(args) {
     if (!this.state.repoIdMap[args.repositoryId] && args.repoPath?.trim()) {
       await this.inspectLocalPath(args.repoPath.trim());
@@ -30777,12 +30848,151 @@ var GitWorkbenchEngine = class {
         result = await this.buildLocalCanvasData(repoPath, args.limit ?? 26);
         break;
       }
+      case "status_files": {
+        const repoPath = this.state.repoIdMap[args.repositoryId] || args.repoPath?.trim();
+        if (!repoPath) throw new Error("\u672A\u6CE8\u518C\u7684\u672C\u5730\u4ED3\u5E93 ID");
+        result = await this.buildWorkingTreeStatus(repoPath);
+        break;
+      }
     }
     return { data: result };
   }
   async runGitAction(args) {
     const resolvedDir = path.resolve(args.path);
     let outputMsg = "";
+    if (args.action === "open_terminal" || args.action === "run_terminal_command") {
+      let stat;
+      try {
+        stat = await fsp.stat(resolvedDir);
+      } catch {
+        throw new Error(`\u8DEF\u5F84\u4E0D\u5B58\u5728\u6216\u65E0\u6CD5\u8BBF\u95EE: ${resolvedDir}`);
+      }
+      const workDir = stat.isDirectory() ? resolvedDir : path.dirname(resolvedDir);
+      if (args.action === "open_terminal") {
+        if (process.platform === "win32") {
+          let hasWt = false;
+          try {
+            await execFileAsync2("where", ["wt.exe"], { windowsHide: true, timeout: 5e3 });
+            hasWt = true;
+          } catch {
+            hasWt = false;
+          }
+          if (hasWt) {
+            spawn2("wt.exe", ["-d", workDir], { detached: true, stdio: "ignore" }).unref();
+          } else {
+            const escaped = workDir.replace(/'/g, "''");
+            spawn2(
+              "cmd.exe",
+              [
+                "/c",
+                "start",
+                "PowerShell",
+                "powershell.exe",
+                "-NoExit",
+                "-Command",
+                `Set-Location -LiteralPath '${escaped}'`
+              ],
+              { detached: true, stdio: "ignore" }
+            ).unref();
+          }
+        } else if (process.platform === "darwin") {
+          spawn2("open", ["-a", "Terminal", workDir], { detached: true, stdio: "ignore" }).unref();
+        } else {
+          const candidates = [
+            { cmd: "x-terminal-emulator", args: [] },
+            { cmd: "gnome-terminal", args: ["--working-directory", workDir] },
+            { cmd: "konsole", args: ["--workdir", workDir] },
+            { cmd: "xterm", args: [] }
+          ];
+          let launched = false;
+          for (const candidate of candidates) {
+            try {
+              await execFileAsync2("which", [candidate.cmd], { timeout: 3e3 });
+              spawn2(candidate.cmd, candidate.args, { cwd: workDir, detached: true, stdio: "ignore" }).unref();
+              launched = true;
+              break;
+            } catch {
+            }
+          }
+          if (!launched) {
+            throw new Error("\u672A\u627E\u5230\u53EF\u7528\u7684\u7CFB\u7EDF\u7EC8\u7AEF\u7A0B\u5E8F");
+          }
+        }
+        outputMsg = `\u5DF2\u5728\u7CFB\u7EDF\u7EC8\u7AEF\u4E2D\u6253\u5F00\uFF1A${workDir}`;
+        const updated3 = await this.inspectLocalPath(workDir);
+        return {
+          text: outputMsg,
+          payload: {
+            ok: true,
+            message: outputMsg,
+            local: updated3,
+            recentPaths: this.state.recentPaths
+          }
+        };
+      }
+      const command = (args.command || "").trim();
+      if (!command) {
+        throw new Error("\u8BF7\u8F93\u5165\u8981\u6267\u884C\u7684\u547D\u4EE4");
+      }
+      const childEnv = {
+        ...process.env,
+        GIT_PAGER: "cat",
+        PAGER: "cat",
+        GIT_TERMINAL_PROMPT: "0",
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: "core.quotepath",
+        GIT_CONFIG_VALUE_0: "false"
+      };
+      const startTime = Date.now();
+      let code = 0;
+      let stdout = "";
+      let stderr = "";
+      try {
+        const res = process.platform === "win32" ? await execFileAsync2(
+          "powershell.exe",
+          [
+            "-NoProfile",
+            "-Command",
+            `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; ${command}`
+          ],
+          {
+            cwd: workDir,
+            env: childEnv,
+            encoding: "utf8",
+            windowsHide: true,
+            timeout: 6e4,
+            maxBuffer: 4 * 1024 * 1024
+          }
+        ) : await execFileAsync2("/bin/sh", ["-lc", command], {
+          cwd: workDir,
+          env: childEnv,
+          encoding: "utf8",
+          windowsHide: true,
+          timeout: 6e4,
+          maxBuffer: 4 * 1024 * 1024
+        });
+        stdout = res.stdout ?? "";
+        stderr = res.stderr ?? "";
+      } catch (err) {
+        code = typeof err?.code === "number" ? err.code : 1;
+        stdout = typeof err?.stdout === "string" ? err.stdout : "";
+        stderr = typeof err?.stderr === "string" && err.stderr ? err.stderr : err instanceof Error ? err.message : String(err);
+      }
+      const durationMs = Date.now() - startTime;
+      const terminal = { command, cwd: workDir, code, stdout, stderr, durationMs };
+      outputMsg = code === 0 ? `\u547D\u4EE4\u6267\u884C\u6210\u529F\uFF08${durationMs}ms\uFF09` : `\u547D\u4EE4\u6267\u884C\u5931\u8D25\uFF08\u9000\u51FA\u7801 ${code}\uFF09`;
+      const updated2 = await this.inspectLocalPath(workDir);
+      return {
+        text: outputMsg,
+        payload: {
+          ok: code === 0,
+          message: outputMsg,
+          terminal,
+          local: updated2,
+          recentPaths: this.state.recentPaths
+        }
+      };
+    }
     if (args.action === "init") {
       const res = await runGit(resolvedDir, ["init"]);
       outputMsg = res.stdout.trim() || "\u5DF2\u521D\u59CB\u5316 Git \u4ED3\u5E93";
@@ -31131,6 +31341,124 @@ var GitWorkbenchEngine = class {
         outputMsg = (res.stdout || res.stderr).trim() || "\u5DF2\u6062\u590D\u6700\u8FD1\u4E00\u6B21 Stash";
         break;
       }
+      case "commit": {
+        const summary = (args.message || "").trim();
+        if (!summary) throw new Error("\u8BF7\u8F93\u5165\u63D0\u4EA4\u8BF4\u660E\uFF08Summary\uFF09");
+        const description = (args.description || "").trim();
+        if (Array.isArray(args.files) && args.stageAll !== true) {
+          const selectedFiles = args.files.filter((f2) => typeof f2 === "string" && f2.length > 0);
+          if (selectedFiles.length === 0) {
+            throw new Error("\u8BF7\u81F3\u5C11\u52FE\u9009\u4E00\u4E2A\u8981\u63D0\u4EA4\u7684\u6587\u4EF6");
+          }
+          if (prevHeadSha) {
+            await runGit(repoRoot, ["reset", "--quiet"]);
+          } else {
+            await runGit(repoRoot, ["rm", "-r", "--cached", "--quiet", "--", "."], { allowFailure: true });
+          }
+          await runGit(repoRoot, ["add", "-A", "--", ...selectedFiles]);
+        } else {
+          await runGit(repoRoot, ["add", "-A"]);
+        }
+        const diffCheck = await runGit(repoRoot, ["diff", "--cached", "--quiet"], { allowFailure: true });
+        if (diffCheck.code === 0) {
+          throw new Error("\u6CA1\u6709\u53EF\u63D0\u4EA4\u7684\u6539\u52A8\uFF08\u5DE5\u4F5C\u533A\u6216\u6240\u9009\u6587\u4EF6\u65E0\u53D8\u66F4\uFF09");
+        }
+        const commitArgs = ["commit", "-m", summary];
+        if (description) commitArgs.push("-m", description);
+        const commitRes = await runGit(repoRoot, commitArgs, { allowFailure: true });
+        if (commitRes.code !== 0) {
+          const errText = (commitRes.stderr || commitRes.stdout || "Git Commit \u5931\u8D25").trim();
+          if (/Author identity unknown|Please tell me who you are/i.test(errText)) {
+            throw new Error(
+              "Git \u5C1A\u672A\u914D\u7F6E\u7528\u6237\u540D\u6216\u90AE\u7BB1\uFF0C\u8BF7\u70B9\u51FB\u300C\u7EC8\u7AEF\u300D\u6267\u884C git config --global user.name \u548C user.email \u540E\u518D\u63D0\u4EA4\u3002"
+            );
+          }
+          throw new Error(errText);
+        }
+        const shaRes = await runGit(repoRoot, ["rev-parse", "--short", "HEAD"], { allowFailure: true });
+        const commitSha = shaRes.code === 0 ? shaRes.stdout.trim() : void 0;
+        outputMsg = commitSha ? `\u5DF2\u521B\u5EFA\u63D0\u4EA4 ${commitSha}\uFF1A${summary}` : `\u5DF2\u521B\u5EFA\u63D0\u4EA4\uFF1A${summary}`;
+        const updated2 = await this.inspectLocalPath(repoRoot);
+        return {
+          text: outputMsg,
+          payload: {
+            ok: true,
+            message: outputMsg,
+            ...commitSha ? { commitSha } : {},
+            local: updated2,
+            recentPaths: this.state.recentPaths
+          }
+        };
+      }
+      case "push": {
+        if (prevDetached) {
+          throw new Error("\u5F53\u524D\u5904\u4E8E\u6E38\u79BB HEAD \u72B6\u6001\uFF0C\u8BF7\u5148\u5207\u6362\u5230\u672C\u5730\u5206\u652F\u518D\u63A8\u9001\u3002");
+        }
+        const branchName = cleanRefArg(args.target) || prevBranch;
+        const branchItem = inspectionBefore.localBranches?.find((b) => b.name === branchName);
+        const remotes = inspectionBefore.remotes ?? [];
+        let remoteName;
+        let needsUpstream;
+        if (branchItem?.upstream) {
+          remoteName = args.remote?.trim() || branchItem.upstream.split("/")[0];
+          needsUpstream = Boolean(args.setUpstream);
+        } else {
+          if (remotes.length === 0) {
+            throw new Error("\u5F53\u524D\u4ED3\u5E93\u5C1A\u672A\u5173\u8054\u8FDC\u7A0B\u4ED3\u5E93\uFF0C\u8BF7\u5148\u70B9\u51FB\u300C\u7EC8\u7AEF\u300D\u6267\u884C git remote add origin <\u4ED3\u5E93URL>\u3002");
+          }
+          remoteName = args.remote?.trim() || (remotes.some((r2) => r2.name === "origin") ? "origin" : remotes[0].name);
+          needsUpstream = true;
+        }
+        const remoteUrl = remotes.find((r2) => r2.name === remoteName)?.url || "";
+        const pushArgs = needsUpstream ? ["push", "-u", remoteName, branchName] : ["push", remoteName, branchName];
+        const scrubSecrets = (text, token, basicAuth) => {
+          let out = text;
+          if (basicAuth) out = out.split(basicAuth).join("***");
+          if (token) out = out.split(token).join("***");
+          return out;
+        };
+        let usedToken;
+        let usedBasicAuth;
+        let res = await runGit(repoRoot, pushArgs, { allowFailure: true, timeoutMs: 6e4 });
+        if (res.code !== 0) {
+          const combined = `${res.stdout}
+${res.stderr}`;
+          const isAuthErr = /authentication failed|could not read Username|terminal prompts disabled|403|Permission denied|Invalid username/i.test(
+            combined
+          );
+          const isGitHubHttps = /^https:\/\/github\.com\//i.test(remoteUrl);
+          const token = this.getEffectiveToken();
+          if (isAuthErr && isGitHubHttps && token) {
+            usedToken = token;
+            usedBasicAuth = Buffer.from(`x-access-token:${token}`, "utf8").toString("base64");
+            res = await runGit(
+              repoRoot,
+              ["-c", `http.https://github.com/.extraheader=AUTHORIZATION: basic ${usedBasicAuth}`, ...pushArgs],
+              { allowFailure: true, timeoutMs: 6e4 }
+            );
+          }
+        }
+        if (res.code !== 0) {
+          const cleanErr = scrubSecrets((res.stderr || res.stdout || "").trim(), usedToken, usedBasicAuth);
+          if (/non-fast-forward|fetch first|\[rejected\]/i.test(cleanErr)) {
+            throw new Error("\u8FDC\u7AEF\u5206\u652F\u5DF2\u6709\u672C\u5730\u5C1A\u672A\u540C\u6B65\u7684\u65B0\u63D0\u4EA4\uFF08non-fast-forward\uFF09\uFF0C\u8BF7\u5148\u70B9\u51FB\u300CPull\u300D\u5408\u5E76\u540E\u518D\u63A8\u9001\u3002");
+          }
+          if (/could not read Username|terminal prompts disabled|Authentication failed|Permission denied|403/i.test(cleanErr)) {
+            throw new Error(
+              "Git \u63A8\u9001\u8BA4\u8BC1\u5931\u8D25\u3002\u53EF\u5728\u300C\u8FDC\u7A0B GitHub \u2192 Token\u300D\u914D\u7F6E\u5177\u5907 repo \u6743\u9650\u7684 GitHub Token\uFF0C\u6216\u70B9\u51FB\u300C\u7EC8\u7AEF \u2192 \u7CFB\u7EDF\u7EC8\u7AEF\u300D\u624B\u52A8\u6267\u884C git push \u5B8C\u6210\u767B\u5F55\u3002"
+            );
+          }
+          if (/Could not resolve host|unable to access|Failed to connect|timed out/i.test(cleanErr)) {
+            throw new Error(`\u65E0\u6CD5\u8FDE\u63A5\u8FDC\u7A0B\u4ED3\u5E93\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u6216\u4EE3\u7406\u8BBE\u7F6E\u540E\u91CD\u8BD5\u3002
+${cleanErr}`);
+          }
+          throw new Error(cleanErr || "Git Push \u5931\u8D25");
+        }
+        const combinedOut = scrubSecrets(`${res.stdout}
+${res.stderr}`, usedToken, usedBasicAuth);
+        outputMsg = /Everything up-to-date/i.test(combinedOut) ? "\u8FDC\u7A0B\u5206\u652F\u5DF2\u662F\u6700\u65B0\uFF08Everything up-to-date\uFF09" : needsUpstream ? `\u5DF2\u63A8\u9001\u5206\u652F ${branchName} \u5230 ${remoteName} \u5E76\u5EFA\u7ACB\u4E0A\u6E38\u8DDF\u8E2A` : `\u5DF2\u63A8\u9001\u5206\u652F ${branchName} \u5230 ${remoteName}`;
+        break;
+      }
     }
     const updated = await this.inspectLocalPath(repoRoot);
     return {
@@ -31459,7 +31787,13 @@ K3(
       noFf: external_exports.boolean().optional(),
       createTracking: external_exports.boolean().optional(),
       force: external_exports.boolean().optional(),
-      message: external_exports.string().optional()
+      message: external_exports.string().optional(),
+      description: external_exports.string().optional(),
+      files: external_exports.array(external_exports.string()).optional(),
+      stageAll: external_exports.boolean().optional(),
+      remote: external_exports.string().optional(),
+      setUpstream: external_exports.boolean().optional(),
+      command: external_exports.string().optional()
     },
     _meta: APP_ONLY_META
   },

@@ -232,7 +232,13 @@ registerAppTool(
       noFf: z.boolean().optional(),
       createTracking: z.boolean().optional(),
       force: z.boolean().optional(),
-      message: z.string().optional()
+      message: z.string().optional(),
+      description: z.string().optional(),
+      files: z.array(z.string()).optional(),
+      stageAll: z.boolean().optional(),
+      remote: z.string().optional(),
+      setUpstream: z.boolean().optional(),
+      command: z.string().optional()
     },
     _meta: APP_ONLY_META
   },

@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -47,7 +47,8 @@ export const LOCAL_GRAPH_OP_NAMES = [
   "compare",
   "diff",
   "rich_diff",
-  "canvas_data"
+  "canvas_data",
+  "status_files"
 ] as const;
 
 export type LocalGraphOpName = (typeof LOCAL_GRAPH_OP_NAMES)[number];
@@ -67,7 +68,11 @@ export const GIT_ACTION_NAMES = [
   "pull",
   "stash_push",
   "stash_pop",
-  "init"
+  "init",
+  "commit",
+  "push",
+  "open_terminal",
+  "run_terminal_command"
 ] as const;
 
 export type GitActionName = (typeof GIT_ACTION_NAMES)[number];
@@ -115,7 +120,32 @@ export interface LocalBranchItem {
   sha: string;
   upstream?: string;
   track?: string;
+  ahead?: number;
+  behind?: number;
   isCurrent: boolean;
+}
+
+export interface WorkingTreeFileItem {
+  path: string;
+  origPath?: string;
+  indexStatus: string;
+  worktreeStatus: string;
+  staged: boolean;
+  unstaged: boolean;
+  untracked: boolean;
+  statusLabel: string;
+}
+
+export interface WorkingTreeStatusSnapshot {
+  repoRoot: string;
+  currentBranch: string;
+  detachedHead: boolean;
+  upstream?: string;
+  ahead: number;
+  behind: number;
+  remotes: Array<{ name: string; url: string; githubSlug?: string }>;
+  hasGithubToken: boolean;
+  files: WorkingTreeFileItem[];
 }
 
 export interface RemoteBranchItem {
@@ -211,6 +241,12 @@ export interface GitActionArgs {
   createTracking?: boolean;
   force?: boolean;
   message?: string;
+  description?: string;
+  files?: string[];
+  stageAll?: boolean;
+  remote?: string;
+  setUpstream?: boolean;
+  command?: string;
 }
 
 export interface GitActionPayload {
@@ -218,6 +254,15 @@ export interface GitActionPayload {
   conflict?: boolean;
   inProgress?: InProgressGitOp;
   message: string;
+  commitSha?: string;
+  terminal?: {
+    command: string;
+    cwd: string;
+    code: number;
+    stdout: string;
+    stderr: string;
+    durationMs: number;
+  };
   local: RepoInspection;
   recentPaths: string[];
   [key: string]: unknown;
@@ -300,14 +345,15 @@ function tagsRefParse(stdout: string): Array<{ name: string; sha: string }> {
 export async function runGit(
   cwd: string,
   args: string[],
-  options: { allowFailure?: boolean; timeoutMs?: number } = {}
+  options: { allowFailure?: boolean; timeoutMs?: number; env?: NodeJS.ProcessEnv } = {}
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   try {
     const res = await execFileAsync("git", ["-C", cwd, ...args], {
       encoding: "utf8",
       windowsHide: true,
       timeout: options.timeoutMs ?? 30_000,
-      maxBuffer: 4 * 1024 * 1024
+      maxBuffer: 4 * 1024 * 1024,
+      ...(options.env ? { env: options.env } : {})
     });
     return { code: 0, stdout: res.stdout, stderr: res.stderr };
   } catch (err: any) {
@@ -554,11 +600,17 @@ export class GitWorkbenchEngine {
       .filter(Boolean)
       .map((line) => {
         const [name, sha, upstream, track] = line.split("\t");
+        const aheadMatch = track ? /ahead (\d+)/.exec(track) : null;
+        const behindMatch = track ? /behind (\d+)/.exec(track) : null;
+        const ahead = aheadMatch ? Number(aheadMatch[1]) : undefined;
+        const behind = behindMatch ? Number(behindMatch[1]) : undefined;
         return {
           name: name || "",
           sha: sha || "",
           ...(upstream ? { upstream } : {}),
           ...(track ? { track } : {}),
+          ...(ahead !== undefined ? { ahead } : {}),
+          ...(behind !== undefined ? { behind } : {}),
           isCurrent: name === symName
         };
       })
@@ -987,6 +1039,69 @@ export class GitWorkbenchEngine {
     };
   }
 
+  private async buildWorkingTreeStatus(repoRoot: string): Promise<WorkingTreeStatusSnapshot> {
+    const inspection = await this.inspectLocalPath(repoRoot);
+    if (!inspection.isGitRepo || !inspection.repoId) {
+      throw new Error(`目标目录不是 Git 仓库: ${repoRoot}`);
+    }
+    const statusRes = await runGit(
+      inspection.resolvedPath,
+      ["status", "--porcelain=v1", "-z", "-uall"],
+      { allowFailure: true }
+    );
+    const tokens = statusRes.stdout.split("\0");
+    const files: WorkingTreeFileItem[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const entry = tokens[i];
+      if (!entry || entry.length < 4) continue;
+      const X = entry[0];
+      const Y = entry[1];
+      const filePath = entry.slice(3);
+      let origPath: string | undefined;
+      if (X === "R" || Y === "R" || X === "C" || Y === "C") {
+        if (i + 1 < tokens.length) {
+          origPath = tokens[i + 1];
+          i++;
+        }
+      }
+      const untracked = X === "?" && Y === "?";
+      const staged = !untracked && X !== " ";
+      const unstaged = !untracked && Y !== " ";
+      const isConflict =
+        X === "U" || Y === "U" || (X === "A" && Y === "A") || (X === "D" && Y === "D");
+      let statusLabel = "修改";
+      if (isConflict) statusLabel = "冲突";
+      else if (untracked) statusLabel = "未跟踪";
+      else if (X === "R" || Y === "R") statusLabel = "重命名";
+      else if (X === "D" || Y === "D") statusLabel = "删除";
+      else if (X === "A" || Y === "A") statusLabel = "新增";
+
+      files.push({
+        path: filePath,
+        ...(origPath ? { origPath } : {}),
+        indexStatus: X,
+        worktreeStatus: Y,
+        staged,
+        unstaged,
+        untracked,
+        statusLabel
+      });
+    }
+
+    const activeBranch = inspection.localBranches?.find((b) => b.isCurrent);
+    return {
+      repoRoot: inspection.resolvedPath,
+      currentBranch: inspection.currentBranch || "main",
+      detachedHead: Boolean(inspection.detachedHead),
+      ...(activeBranch?.upstream ? { upstream: activeBranch.upstream } : {}),
+      ahead: activeBranch?.ahead ?? 0,
+      behind: activeBranch?.behind ?? 0,
+      remotes: inspection.remotes ?? [],
+      hasGithubToken: Boolean(this.getEffectiveToken()),
+      files
+    };
+  }
+
   async localGraphOp(args: LocalGraphOpArgs): Promise<{ data: unknown }> {
     if (!this.state.repoIdMap[args.repositoryId] && args.repoPath?.trim()) {
       await this.inspectLocalPath(args.repoPath.trim());
@@ -1034,6 +1149,12 @@ export class GitWorkbenchEngine {
         result = await this.buildLocalCanvasData(repoPath, args.limit ?? 26);
         break;
       }
+      case "status_files": {
+        const repoPath = this.state.repoIdMap[args.repositoryId] || args.repoPath?.trim();
+        if (!repoPath) throw new Error("未注册的本地仓库 ID");
+        result = await this.buildWorkingTreeStatus(repoPath);
+        break;
+      }
     }
     return { data: result };
   }
@@ -1041,6 +1162,151 @@ export class GitWorkbenchEngine {
   async runGitAction(args: GitActionArgs): Promise<GitActionResult> {
     const resolvedDir = path.resolve(args.path);
     let outputMsg = "";
+
+    if (args.action === "open_terminal" || args.action === "run_terminal_command") {
+      let stat: fs.Stats;
+      try {
+        stat = await fsp.stat(resolvedDir);
+      } catch {
+        throw new Error(`路径不存在或无法访问: ${resolvedDir}`);
+      }
+      const workDir = stat.isDirectory() ? resolvedDir : path.dirname(resolvedDir);
+
+      if (args.action === "open_terminal") {
+        if (process.platform === "win32") {
+          let hasWt = false;
+          try {
+            await execFileAsync("where", ["wt.exe"], { windowsHide: true, timeout: 5_000 });
+            hasWt = true;
+          } catch {
+            hasWt = false;
+          }
+          if (hasWt) {
+            spawn("wt.exe", ["-d", workDir], { detached: true, stdio: "ignore" }).unref();
+          } else {
+            const escaped = workDir.replace(/'/g, "''");
+            spawn(
+              "cmd.exe",
+              [
+                "/c",
+                "start",
+                "PowerShell",
+                "powershell.exe",
+                "-NoExit",
+                "-Command",
+                `Set-Location -LiteralPath '${escaped}'`
+              ],
+              { detached: true, stdio: "ignore" }
+            ).unref();
+          }
+        } else if (process.platform === "darwin") {
+          spawn("open", ["-a", "Terminal", workDir], { detached: true, stdio: "ignore" }).unref();
+        } else {
+          const candidates = [
+            { cmd: "x-terminal-emulator", args: [] as string[] },
+            { cmd: "gnome-terminal", args: ["--working-directory", workDir] },
+            { cmd: "konsole", args: ["--workdir", workDir] },
+            { cmd: "xterm", args: [] as string[] }
+          ];
+          let launched = false;
+          for (const candidate of candidates) {
+            try {
+              await execFileAsync("which", [candidate.cmd], { timeout: 3_000 });
+              spawn(candidate.cmd, candidate.args, { cwd: workDir, detached: true, stdio: "ignore" }).unref();
+              launched = true;
+              break;
+            } catch {
+              // try next terminal emulator
+            }
+          }
+          if (!launched) {
+            throw new Error("未找到可用的系统终端程序");
+          }
+        }
+        outputMsg = `已在系统终端中打开：${workDir}`;
+        const updated = await this.inspectLocalPath(workDir);
+        return {
+          text: outputMsg,
+          payload: {
+            ok: true,
+            message: outputMsg,
+            local: updated,
+            recentPaths: this.state.recentPaths
+          }
+        };
+      }
+
+      const command = (args.command || "").trim();
+      if (!command) {
+        throw new Error("请输入要执行的命令");
+      }
+      const childEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        GIT_PAGER: "cat",
+        PAGER: "cat",
+        GIT_TERMINAL_PROMPT: "0",
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: "core.quotepath",
+        GIT_CONFIG_VALUE_0: "false"
+      };
+      const startTime = Date.now();
+      let code = 0;
+      let stdout = "";
+      let stderr = "";
+      try {
+        const res =
+          process.platform === "win32"
+            ? await execFileAsync(
+                "powershell.exe",
+                [
+                  "-NoProfile",
+                  "-Command",
+                  `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; ${command}`
+                ],
+                {
+                  cwd: workDir,
+                  env: childEnv,
+                  encoding: "utf8",
+                  windowsHide: true,
+                  timeout: 60_000,
+                  maxBuffer: 4 * 1024 * 1024
+                }
+              )
+            : await execFileAsync("/bin/sh", ["-lc", command], {
+                cwd: workDir,
+                env: childEnv,
+                encoding: "utf8",
+                windowsHide: true,
+                timeout: 60_000,
+                maxBuffer: 4 * 1024 * 1024
+              });
+        stdout = res.stdout ?? "";
+        stderr = res.stderr ?? "";
+      } catch (err: any) {
+        code = typeof err?.code === "number" ? err.code : 1;
+        stdout = typeof err?.stdout === "string" ? err.stdout : "";
+        stderr =
+          typeof err?.stderr === "string" && err.stderr
+            ? err.stderr
+            : err instanceof Error
+              ? err.message
+              : String(err);
+      }
+      const durationMs = Date.now() - startTime;
+      const terminal = { command, cwd: workDir, code, stdout, stderr, durationMs };
+      outputMsg = code === 0 ? `命令执行成功（${durationMs}ms）` : `命令执行失败（退出码 ${code}）`;
+      const updated = await this.inspectLocalPath(workDir);
+      return {
+        text: outputMsg,
+        payload: {
+          ok: code === 0,
+          message: outputMsg,
+          terminal,
+          local: updated,
+          recentPaths: this.state.recentPaths
+        }
+      };
+    }
 
     if (args.action === "init") {
       const res = await runGit(resolvedDir, ["init"]);
@@ -1405,6 +1671,132 @@ export class GitWorkbenchEngine {
       case "stash_pop": {
         const res = await runGit(repoRoot, ["stash", "pop"]);
         outputMsg = (res.stdout || res.stderr).trim() || "已恢复最近一次 Stash";
+        break;
+      }
+      case "commit": {
+        const summary = (args.message || "").trim();
+        if (!summary) throw new Error("请输入提交说明（Summary）");
+        const description = (args.description || "").trim();
+        if (Array.isArray(args.files) && args.stageAll !== true) {
+          const selectedFiles = args.files.filter((f) => typeof f === "string" && f.length > 0);
+          if (selectedFiles.length === 0) {
+            throw new Error("请至少勾选一个要提交的文件");
+          }
+          if (prevHeadSha) {
+            await runGit(repoRoot, ["reset", "--quiet"]);
+          } else {
+            await runGit(repoRoot, ["rm", "-r", "--cached", "--quiet", "--", "."], { allowFailure: true });
+          }
+          await runGit(repoRoot, ["add", "-A", "--", ...selectedFiles]);
+        } else {
+          await runGit(repoRoot, ["add", "-A"]);
+        }
+        const diffCheck = await runGit(repoRoot, ["diff", "--cached", "--quiet"], { allowFailure: true });
+        if (diffCheck.code === 0) {
+          throw new Error("没有可提交的改动（工作区或所选文件无变更）");
+        }
+        const commitArgs = ["commit", "-m", summary];
+        if (description) commitArgs.push("-m", description);
+        const commitRes = await runGit(repoRoot, commitArgs, { allowFailure: true });
+        if (commitRes.code !== 0) {
+          const errText = (commitRes.stderr || commitRes.stdout || "Git Commit 失败").trim();
+          if (/Author identity unknown|Please tell me who you are/i.test(errText)) {
+            throw new Error(
+              "Git 尚未配置用户名或邮箱，请点击「终端」执行 git config --global user.name 和 user.email 后再提交。"
+            );
+          }
+          throw new Error(errText);
+        }
+        const shaRes = await runGit(repoRoot, ["rev-parse", "--short", "HEAD"], { allowFailure: true });
+        const commitSha = shaRes.code === 0 ? shaRes.stdout.trim() : undefined;
+        outputMsg = commitSha ? `已创建提交 ${commitSha}：${summary}` : `已创建提交：${summary}`;
+        const updated = await this.inspectLocalPath(repoRoot);
+        return {
+          text: outputMsg,
+          payload: {
+            ok: true,
+            message: outputMsg,
+            ...(commitSha ? { commitSha } : {}),
+            local: updated,
+            recentPaths: this.state.recentPaths
+          }
+        };
+      }
+      case "push": {
+        if (prevDetached) {
+          throw new Error("当前处于游离 HEAD 状态，请先切换到本地分支再推送。");
+        }
+        const branchName = cleanRefArg(args.target) || prevBranch;
+        const branchItem = inspectionBefore.localBranches?.find((b) => b.name === branchName);
+        const remotes = inspectionBefore.remotes ?? [];
+        let remoteName: string;
+        let needsUpstream: boolean;
+        if (branchItem?.upstream) {
+          remoteName = args.remote?.trim() || branchItem.upstream.split("/")[0];
+          needsUpstream = Boolean(args.setUpstream);
+        } else {
+          if (remotes.length === 0) {
+            throw new Error("当前仓库尚未关联远程仓库，请先点击「终端」执行 git remote add origin <仓库URL>。");
+          }
+          remoteName =
+            args.remote?.trim() ||
+            (remotes.some((r) => r.name === "origin") ? "origin" : remotes[0].name);
+          needsUpstream = true;
+        }
+        const remoteUrl = remotes.find((r) => r.name === remoteName)?.url || "";
+        const pushArgs = needsUpstream
+          ? ["push", "-u", remoteName, branchName]
+          : ["push", remoteName, branchName];
+
+        const scrubSecrets = (text: string, token?: string, basicAuth?: string): string => {
+          let out = text;
+          if (basicAuth) out = out.split(basicAuth).join("***");
+          if (token) out = out.split(token).join("***");
+          return out;
+        };
+
+        let usedToken: string | undefined;
+        let usedBasicAuth: string | undefined;
+        let res = await runGit(repoRoot, pushArgs, { allowFailure: true, timeoutMs: 60_000 });
+        if (res.code !== 0) {
+          const combined = `${res.stdout}\n${res.stderr}`;
+          const isAuthErr =
+            /authentication failed|could not read Username|terminal prompts disabled|403|Permission denied|Invalid username/i.test(
+              combined
+            );
+          const isGitHubHttps = /^https:\/\/github\.com\//i.test(remoteUrl);
+          const token = this.getEffectiveToken();
+          if (isAuthErr && isGitHubHttps && token) {
+            usedToken = token;
+            usedBasicAuth = Buffer.from(`x-access-token:${token}`, "utf8").toString("base64");
+            res = await runGit(
+              repoRoot,
+              ["-c", `http.https://github.com/.extraheader=AUTHORIZATION: basic ${usedBasicAuth}`, ...pushArgs],
+              { allowFailure: true, timeoutMs: 60_000 }
+            );
+          }
+        }
+        if (res.code !== 0) {
+          const cleanErr = scrubSecrets((res.stderr || res.stdout || "").trim(), usedToken, usedBasicAuth);
+          if (/non-fast-forward|fetch first|\[rejected\]/i.test(cleanErr)) {
+            throw new Error("远端分支已有本地尚未同步的新提交（non-fast-forward），请先点击「Pull」合并后再推送。");
+          }
+          if (/could not read Username|terminal prompts disabled|Authentication failed|Permission denied|403/i.test(cleanErr)) {
+            throw new Error(
+              "Git 推送认证失败。可在「远程 GitHub → Token」配置具备 repo 权限的 GitHub Token，或点击「终端 → 系统终端」手动执行 git push 完成登录。"
+            );
+          }
+          if (/Could not resolve host|unable to access|Failed to connect|timed out/i.test(cleanErr)) {
+            throw new Error(`无法连接远程仓库，请检查网络或代理设置后重试。\n${cleanErr}`);
+          }
+          throw new Error(cleanErr || "Git Push 失败");
+        }
+        const combinedOut = scrubSecrets(`${res.stdout}\n${res.stderr}`, usedToken, usedBasicAuth);
+        outputMsg = /Everything up-to-date/i.test(combinedOut)
+          ? "远程分支已是最新（Everything up-to-date）"
+          : needsUpstream
+            ? `已推送分支 ${branchName} 到 ${remoteName} 并建立上游跟踪`
+            : `已推送分支 ${branchName} 到 ${remoteName}`;
         break;
       }
     }

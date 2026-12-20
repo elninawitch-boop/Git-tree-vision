@@ -64,11 +64,13 @@
         <button id="btn-new-branch" class="wb-btn wb-btn-secondary spring-btn wb-branch-add" type="button" title="新建并切换分支">+ 新建分支</button>
       </div>
       <div class="wb-ops-right">
-        <span id="worktree-badge" class="wb-badge" hidden></span>
+        <button id="btn-git-commit" class="wb-btn wb-btn-secondary spring-btn" type="button" title="查看改动并提交 (git commit)">提交</button>
         <button id="btn-stash-push" class="wb-btn wb-btn-ghost spring-btn" type="button" title="暂存未提交修改 (git stash push -u)" hidden>暂存</button>
         <button id="btn-stash-pop" class="wb-btn wb-btn-ghost spring-btn" type="button" title="恢复最近暂存 (git stash pop)" hidden>恢复 Stash</button>
         <button id="btn-git-fetch" class="wb-btn wb-btn-ghost spring-btn" type="button" title="git fetch --all --prune">Fetch</button>
         <button id="btn-git-pull" class="wb-btn wb-btn-ghost spring-btn" type="button" title="git pull --ff-only">Pull</button>
+        <button id="btn-git-push" class="wb-btn wb-btn-secondary spring-btn" type="button" title="推送当前分支到远程仓库 (git push)">Push</button>
+        <button id="btn-toggle-terminal" class="wb-btn wb-btn-ghost spring-btn" type="button" title="打开/收起交互终端，可直接执行 git push 等命令">&gt;_ 终端</button>
         <button id="btn-jump-remote" class="wb-btn wb-btn-accent-outline spring-btn" type="button" hidden></button>
       </div>
     </div>
@@ -115,6 +117,9 @@
       <!-- Remote / Local Rich Diff View (apigene/mcp-apps github-commit-diff) -->
       <section id="remote-diff-wrap" class="wb-scroll-pane" hidden></section>
     </main>
+
+    <!-- Collapsible Integrated Terminal Drawer -->
+    <section id="terminal-drawer" class="wb-terminal-drawer" hidden></section>
 
     <!-- Bottom Selected Commit / Quick AI Context Bar -->
     <footer id="selection-footer" class="wb-footer" hidden>

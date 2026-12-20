@@ -37,6 +37,7 @@ export interface Transport {
   sendMessage(text: string): Promise<void>;
   updateModelContext(text: string): Promise<void>;
   openHostFile(fileUri: string): Promise<void>;
+  openExternalTerminal(cwd: string): Promise<{ message?: string }>;
 }
 
 function injectCustomFontsCss(cssText?: string): void {
@@ -130,6 +131,10 @@ export class McpAppTransport implements Transport {
       },
       z.object({ isError: z.boolean().optional() }).passthrough()
     );
+  }
+
+  openExternalTerminal(cwd: string): Promise<{ message?: string }> {
+    return this.invoke("app_git_action", { path: cwd, action: "open_terminal" });
   }
 }
 
@@ -234,6 +239,11 @@ export class VsCodeWebviewTransport implements Transport {
       uri: fileUri
     });
   }
+
+  async openExternalTerminal(cwd: string): Promise<{ message?: string }> {
+    this.vscode.postMessage({ type: "git-workbench-open-terminal", cwd });
+    return { message: "已在 VS Code 终端中打开" };
+  }
 }
 
 /**
@@ -293,6 +303,10 @@ export class HttpStandaloneTransport implements Transport {
 
   async openHostFile(_fileUri: string): Promise<void> {
     throw new Error("当前独立网页模式未关联外部 IDE 编辑器");
+  }
+
+  openExternalTerminal(cwd: string): Promise<{ message?: string }> {
+    return this.invoke("app_git_action", { path: cwd, action: "open_terminal" });
   }
 }
 

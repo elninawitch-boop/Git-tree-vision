@@ -1481,3 +1481,397 @@ web-git-graph {
   color: var(--wb-warning);
   font-size: 12px;
 }
+
+/* ==========================================================
+   COMMIT / PUSH ACTION BUTTON HIGHLIGHTS
+   ========================================================== */
+.wb-btn-commit-dirty {
+  background: color-mix(in srgb, var(--wb-warning) 16%, var(--wb-bg));
+  color: var(--wb-warning);
+  border-color: color-mix(in srgb, var(--wb-warning) 55%, var(--wb-border));
+}
+
+.wb-btn-commit-dirty:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--wb-warning) 24%, var(--wb-bg));
+  border-color: var(--wb-warning);
+}
+
+.wb-btn-push-ready {
+  background: color-mix(in srgb, var(--wb-accent) 16%, var(--wb-bg));
+  color: var(--wb-accent);
+  border-color: color-mix(in srgb, var(--wb-accent) 55%, var(--wb-border));
+}
+
+.wb-btn-push-ready:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--wb-accent) 24%, var(--wb-bg));
+  border-color: var(--wb-accent);
+}
+
+/* ==========================================================
+   COMMIT & PUSH MODALS
+   ========================================================== */
+.wb-textarea {
+  width: 100%;
+  min-height: 70px;
+  resize: vertical;
+  background: var(--wb-bg);
+  color: var(--wb-text);
+  border: 1px solid var(--wb-border);
+  border-radius: 6px;
+  padding: 7px 9px;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+  outline: none;
+}
+
+.wb-textarea:focus {
+  border-color: var(--wb-accent);
+  box-shadow: 0 0 0 1px var(--wb-accent);
+}
+
+.wb-commit-files {
+  display: flex;
+  flex-direction: column;
+  max-height: 220px;
+  overflow-y: auto;
+  border: 1px solid var(--wb-border);
+  border-radius: 8px;
+  background: var(--wb-bg);
+}
+
+.wb-commit-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--wb-border);
+  cursor: pointer;
+  font-size: 12px;
+  min-width: 0;
+}
+
+.wb-commit-file-row:last-child {
+  border-bottom: 0;
+}
+
+.wb-commit-file-row:hover {
+  background: var(--wb-raised);
+}
+
+.wb-commit-file-row input[type="checkbox"] {
+  accent-color: var(--wb-accent);
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.wb-commit-status-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+}
+
+.wb-commit-status-tag.added {
+  background: color-mix(in srgb, var(--wb-success) 18%, transparent);
+  color: var(--wb-success);
+  border-color: color-mix(in srgb, var(--wb-success) 38%, transparent);
+}
+
+.wb-commit-status-tag.modified {
+  background: color-mix(in srgb, var(--wb-warning) 18%, transparent);
+  color: var(--wb-warning);
+  border-color: color-mix(in srgb, var(--wb-warning) 38%, transparent);
+}
+
+.wb-commit-status-tag.deleted {
+  background: color-mix(in srgb, var(--wb-danger) 18%, transparent);
+  color: var(--wb-danger);
+  border-color: color-mix(in srgb, var(--wb-danger) 38%, transparent);
+}
+
+.wb-commit-status-tag.renamed {
+  background: color-mix(in srgb, var(--wb-accent) 18%, transparent);
+  color: var(--wb-accent);
+  border-color: color-mix(in srgb, var(--wb-accent) 38%, transparent);
+}
+
+.wb-commit-status-tag.untracked {
+  background: var(--wb-raised);
+  color: var(--wb-muted);
+  border-color: var(--wb-border);
+}
+
+.wb-commit-status-tag.conflict {
+  background: color-mix(in srgb, var(--wb-danger) 24%, transparent);
+  color: var(--wb-danger);
+  border-color: var(--wb-danger);
+}
+
+.wb-push-summary {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--wb-border);
+  background: var(--wb-raised);
+}
+
+.wb-cmd-preview {
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--wb-border);
+  background: var(--wb-bg);
+  color: var(--wb-text);
+  font-family: var(--wb-mono);
+  font-size: 11px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.wb-warn-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--wb-warning) 14%, var(--wb-bg));
+  border: 1px solid color-mix(in srgb, var(--wb-warning) 48%, var(--wb-border));
+  color: var(--wb-warning);
+  font-size: 12px;
+}
+
+/* ==========================================================
+   INTEGRATED TERMINAL DRAWER
+   ========================================================== */
+.wb-terminal-drawer {
+  display: flex;
+  flex-direction: column;
+  height: 240px;
+  min-height: 140px;
+  max-height: 55vh;
+  background: var(--wb-bg);
+  border-top: 1px solid var(--wb-border);
+  flex-shrink: 0;
+  position: relative;
+}
+
+.wb-term-resize-handle {
+  height: 5px;
+  width: 100%;
+  cursor: ns-resize;
+  background: transparent;
+  position: relative;
+  flex-shrink: 0;
+  transition: background-color 120ms ease;
+}
+
+.wb-term-resize-handle:hover,
+.wb-term-resize-handle:active {
+  background: color-mix(in srgb, var(--wb-accent) 45%, transparent);
+}
+
+.wb-term-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 4px 10px 6px;
+  background: var(--wb-raised);
+  border-bottom: 1px solid var(--wb-border);
+  flex-shrink: 0;
+}
+
+.wb-term-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-weight: 700;
+  font-size: 11px;
+  color: var(--wb-text);
+}
+
+.wb-term-cwd {
+  font-family: var(--wb-mono);
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--wb-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 280px;
+}
+
+.wb-term-branch {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-family: var(--wb-mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--wb-accent);
+  background: color-mix(in srgb, var(--wb-accent) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--wb-accent) 40%, transparent);
+  flex-shrink: 0;
+}
+
+.wb-term-chips {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.wb-term-chip {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--wb-border);
+  background: var(--wb-bg);
+  color: var(--wb-muted);
+  font-family: var(--wb-mono);
+  font-size: 10px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.wb-term-chip:hover {
+  color: var(--wb-text);
+  border-color: var(--wb-accent);
+  background: var(--wb-hover);
+}
+
+.wb-term-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.wb-term-output {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 12px;
+  background: var(--wb-bg);
+  font-family: var(--wb-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--wb-text);
+}
+
+.wb-term-welcome {
+  color: var(--wb-muted);
+  font-size: 11px;
+  padding: 4px 0;
+}
+
+.wb-term-entry {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--wb-border);
+}
+
+.wb-term-entry:last-child {
+  border-bottom: 0;
+}
+
+.wb-term-cmd-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 600;
+  color: var(--wb-text);
+  word-break: break-all;
+}
+
+.wb-term-meta {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--wb-success);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.wb-term-meta.error {
+  color: var(--wb-danger);
+}
+
+.wb-term-stdout {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  color: var(--wb-text);
+}
+
+.wb-term-stderr {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  color: var(--wb-danger);
+}
+
+.wb-term-hint {
+  margin-top: 5px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--wb-warning) 12%, var(--wb-bg));
+  border: 1px solid color-mix(in srgb, var(--wb-warning) 40%, var(--wb-border));
+  color: var(--wb-warning);
+  font-family: var(--wb-font);
+  font-size: 11px;
+}
+
+.wb-term-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--wb-border);
+  background: var(--wb-raised);
+  flex-shrink: 0;
+}
+
+.wb-term-prompt {
+  font-family: var(--wb-mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--wb-accent);
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.wb-term-input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  background: var(--wb-bg);
+  color: var(--wb-text);
+  border: 1px solid var(--wb-border);
+  border-radius: 5px;
+  padding: 0 8px;
+  font-family: var(--wb-mono);
+  font-size: 12px;
+  outline: none;
+}
+
+.wb-term-input:focus {
+  border-color: var(--wb-accent);
+  box-shadow: 0 0 0 1px var(--wb-accent);
+}

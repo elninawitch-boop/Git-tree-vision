@@ -31,6 +31,7 @@ import {
   triggerForceFeedback,
   triggerStageRecoil
 } from "./tactile";
+import { WorkbenchTerminal } from "./terminal";
 
 /* ==========================================================
    HOST-AGNOSTIC TRANSPORT & <web-git-graph> PROVIDERS
@@ -172,11 +173,13 @@ const localOpsBar = $("local-ops-bar");
 const branchPillsStrip = $("branch-pills-strip");
 const btnRemoteBranches = $<HTMLButtonElement>("btn-remote-branches");
 const btnNewBranch = $<HTMLButtonElement>("btn-new-branch");
-const worktreeBadge = $("worktree-badge");
+const btnGitCommit = $<HTMLButtonElement>("btn-git-commit");
 const btnStashPush = $<HTMLButtonElement>("btn-stash-push");
 const btnStashPop = $<HTMLButtonElement>("btn-stash-pop");
 const btnGitFetch = $<HTMLButtonElement>("btn-git-fetch");
 const btnGitPull = $<HTMLButtonElement>("btn-git-pull");
+const btnGitPush = $<HTMLButtonElement>("btn-git-push");
+const btnToggleTerminal = $<HTMLButtonElement>("btn-toggle-terminal");
 const btnJumpRemote = $<HTMLButtonElement>("btn-jump-remote");
 
 const remoteOpsBar = $("remote-ops-bar");
@@ -341,11 +344,20 @@ function renderLocalState(local: any, mountGraphIfChanged = true): void {
     selectionFooter.hidden = true;
     renderNonGitEmptyState(local);
     syncLayoutVisibility();
+    workbenchTerminal.syncContext();
     return;
   }
 
   // Render interactive Spring Branch Pills!
-  const branches: Array<{ name: string; sha: string; track?: string; isCurrent: boolean }> = local.localBranches || [];
+  const branches: Array<{
+    name: string;
+    sha: string;
+    upstream?: string;
+    track?: string;
+    ahead?: number;
+    behind?: number;
+    isCurrent: boolean;
+  }> = local.localBranches || [];
   let pillsHtml = "";
 
   if (local.detachedHead && local.headSha) {
@@ -389,16 +401,33 @@ function renderLocalState(local: any, mountGraphIfChanged = true): void {
     btnRemoteBranches.textContent = `远程分支 (${remBranches.length}) ▾`;
   }
 
-  // Working tree & stash status
+  // Working tree, commit, pull, push & stash status
   const wt = local.workingTree || { total: 0, stashCount: 0 };
-  worktreeBadge.hidden = wt.total === 0;
-  if (wt.total > 0) {
-    worktreeBadge.textContent = `未提交改动: ${wt.total}`;
-  }
+  btnGitCommit.textContent = wt.total > 0 ? `提交 (${wt.total})` : "提交";
+  btnGitCommit.classList.toggle("wb-btn-commit-dirty", wt.total > 0);
   btnStashPush.hidden = wt.total === 0;
   btnStashPop.hidden = (wt.stashCount || 0) === 0;
   if (wt.stashCount > 0) {
     btnStashPop.textContent = `恢复 Stash (${wt.stashCount})`;
+  }
+
+  const currentBranchItem = branches.find((b) => b.isCurrent || b.name === local.currentBranch);
+  const ahead = currentBranchItem?.ahead ?? 0;
+  const behind = currentBranchItem?.behind ?? 0;
+  const upstream = currentBranchItem?.upstream;
+  const remotesCount = (local.remotes || []).length;
+
+  btnGitPull.textContent = behind > 0 ? `Pull ↓${behind}` : "Pull";
+
+  if (ahead > 0) {
+    btnGitPush.textContent = `Push ↑${ahead}`;
+    btnGitPush.classList.add("wb-btn-push-ready");
+  } else if (!upstream && remotesCount > 0 && local.headSha) {
+    btnGitPush.textContent = "Push (首次)";
+    btnGitPush.classList.add("wb-btn-push-ready");
+  } else {
+    btnGitPush.textContent = "Push";
+    btnGitPush.classList.remove("wb-btn-push-ready");
   }
 
   // Detected GitHub remote quick jump
@@ -414,6 +443,7 @@ function renderLocalState(local: any, mountGraphIfChanged = true): void {
   }
 
   syncLayoutVisibility();
+  workbenchTerminal.syncContext();
 
   if (mountGraphIfChanged && local.repoId) {
     if (currentLocalRepoId !== local.repoId || !localGraphEl.provider) {
@@ -474,6 +504,22 @@ const localCanvas = new InteractiveGitCanvas(localCanvasWrap, {
   onShowToast: showToast
 });
 
+const workbenchTerminal = new WorkbenchTerminal($("terminal-drawer"), transport, {
+  getContext: () => ({
+    cwd: localState?.resolvedPath || localState?.requestedPath || "",
+    branch: localState?.detachedHead ? "HEAD" : localState?.currentBranch || "",
+    isGitRepo: Boolean(localState?.isGitRepo)
+  }),
+  onRepoUpdated: (local, recentPaths) => {
+    if (recentPaths) populateRecentPaths(recentPaths);
+    if (local) renderLocalState(local, true);
+  },
+  onShowToast: showToast,
+  onVisibilityChange: (open) => {
+    btnToggleTerminal.classList.toggle("active-util", open);
+  }
+});
+
 async function loadLocalCanvasData(): Promise<void> {
   if (!localState?.isGitRepo || !localState?.repoId) return;
   try {
@@ -500,6 +546,7 @@ function renderNonGitEmptyState(local: any): void {
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <button type="button" id="empty-browse-btn" class="wb-btn spring-btn">浏览选择本地目录…</button>
         ${exists ? `<button type="button" id="empty-init-btn" class="wb-btn wb-btn-secondary spring-btn">在此目录执行 git init</button>` : ""}
+        <button type="button" id="empty-terminal-btn" class="wb-btn wb-btn-ghost spring-btn">&gt;_ 打开终端</button>
         <button type="button" id="empty-remote-btn" class="wb-btn wb-btn-ghost spring-btn">切换到远程 GitHub 视图 →</button>
       </div>
       ${
@@ -532,6 +579,10 @@ function renderNonGitEmptyState(local: any): void {
 
   localEmptyView.querySelector("#empty-init-btn")?.addEventListener("click", () => {
     void runLocalGitAction("init", {}, pathStr);
+  });
+
+  localEmptyView.querySelector("#empty-terminal-btn")?.addEventListener("click", () => {
+    workbenchTerminal.open();
   });
 
   localEmptyView.querySelector("#empty-remote-btn")?.addEventListener("click", () => {
@@ -919,6 +970,429 @@ async function openLocalRichDiffModal(headOid: string, baseOid?: string): Promis
     showToast(err?.message || String(err), true);
     closeModal();
   }
+}
+
+interface WorkingTreeFileItem {
+  path: string;
+  origPath?: string;
+  indexStatus: string;
+  worktreeStatus: string;
+  staged: boolean;
+  unstaged: boolean;
+  untracked: boolean;
+  statusLabel: string;
+}
+
+interface WorkingTreeStatusSnapshot {
+  repoRoot: string;
+  currentBranch: string;
+  detachedHead: boolean;
+  upstream?: string;
+  ahead: number;
+  behind: number;
+  remotes: Array<{ name: string; url: string; githubSlug?: string }>;
+  hasGithubToken: boolean;
+  files: WorkingTreeFileItem[];
+}
+
+function getStatusTagClass(file: WorkingTreeFileItem): string {
+  const x = file.indexStatus;
+  const y = file.worktreeStatus;
+  if (x === "U" || y === "U" || (x === "A" && y === "A") || (x === "D" && y === "D")) return "conflict";
+  if (file.untracked) return "untracked";
+  if (x === "R" || y === "R" || x === "C" || y === "C") return "renamed";
+  if (x === "D" || y === "D") return "deleted";
+  if (x === "A" || y === "A") return "added";
+  return "modified";
+}
+
+function getPushTargetInfo(local: any): {
+  error?: string;
+  branchName: string;
+  remoteName: string;
+  upstream?: string;
+  ahead: number;
+  behind: number;
+  needsUpstream: boolean;
+  pushCmd: string;
+} {
+  if (!local?.isGitRepo) {
+    return {
+      error: "当前目录不是有效的 Git 仓库。",
+      branchName: "",
+      remoteName: "",
+      ahead: 0,
+      behind: 0,
+      needsUpstream: false,
+      pushCmd: "git push"
+    };
+  }
+  if (local.detachedHead) {
+    return {
+      error: "当前处于游离 HEAD 状态，请先切换到本地分支后再推送。",
+      branchName: "",
+      remoteName: "",
+      ahead: 0,
+      behind: 0,
+      needsUpstream: false,
+      pushCmd: "git push"
+    };
+  }
+  const remotes: Array<{ name: string; url: string }> = local.remotes || [];
+  if (remotes.length === 0) {
+    return {
+      error: "当前仓库尚未关联远程仓库，请先点击「终端」执行 git remote add origin <仓库URL>。",
+      branchName: local.currentBranch || "",
+      remoteName: "",
+      ahead: 0,
+      behind: 0,
+      needsUpstream: true,
+      pushCmd: "git remote -v"
+    };
+  }
+  const branchName = local.currentBranch || "main";
+  const branches: Array<{ name: string; upstream?: string; ahead?: number; behind?: number; isCurrent?: boolean }> =
+    local.localBranches || [];
+  const branchItem = branches.find((b) => b.isCurrent || b.name === branchName);
+  const upstream = branchItem?.upstream;
+  const ahead = branchItem?.ahead ?? 0;
+  const behind = branchItem?.behind ?? 0;
+  const remoteName = upstream
+    ? upstream.split("/")[0]
+    : remotes.find((r) => r.name === "origin")?.name || remotes[0].name;
+  const needsUpstream = !upstream;
+  const pushCmd = needsUpstream ? `git push -u ${remoteName} ${branchName}` : `git push ${remoteName} ${branchName}`;
+  return { branchName, remoteName, upstream, ahead, behind, needsUpstream, pushCmd };
+}
+
+async function openCommitModal(): Promise<void> {
+  if (!localState?.isGitRepo || !localState?.resolvedPath) return;
+
+  modalBackdrop.hidden = false;
+  modalBox.className = "wb-modal";
+
+  const renderLoading = () => {
+    modalBox.innerHTML = `
+      <div class="wb-modal-header">
+        <span>提交改动 (git commit)</span>
+        <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" id="cm-close">✕</button>
+      </div>
+      <div class="wb-modal-body">
+        <div style="padding:20px;text-align:center;color:var(--wb-muted);">正在扫描工作区文件变更…</div>
+      </div>`;
+    modalBox.querySelector("#cm-close")?.addEventListener("click", closeModal);
+  };
+
+  let draftSummary = "";
+  let draftDesc = "";
+
+  const loadAndRender = async () => {
+    renderLoading();
+    try {
+      const res = await transport.invoke<{ data: WorkingTreeStatusSnapshot }>("app_local_graph_op", {
+        op: "status_files",
+        repositoryId: localState.repoId,
+        repoPath: localState.resolvedPath
+      });
+      const snapshot = res.data;
+      const files = snapshot.files || [];
+      const selected = new Set<number>(files.map((_, idx) => idx));
+      const canPushAfter = !snapshot.detachedHead && (snapshot.remotes || []).length > 0;
+
+      modalBox.innerHTML = `
+        <div class="wb-modal-header">
+          <span>提交改动 · ${escapeHtml(snapshot.detachedHead ? "游离 HEAD" : snapshot.currentBranch || "main")}</span>
+          <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" id="cm-close">✕</button>
+        </div>
+        <div class="wb-modal-body" style="display:grid;gap:10px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-weight:600;">
+              <input type="checkbox" id="cm-toggle-all" ${files.length > 0 ? "checked" : "disabled"} />
+              <span id="cm-count-label">已选 ${files.length} / ${files.length} 个变更文件</span>
+            </label>
+            <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" id="cm-refresh">刷新列表</button>
+          </div>
+          <div class="wb-commit-files" id="cm-files-list">
+            ${
+              files.length === 0
+                ? `<div style="padding:18px;text-align:center;color:var(--wb-muted);">工作区干净，没有可提交的文件改动。</div>`
+                : files
+                    .map((f, idx) => {
+                      const cls = getStatusTagClass(f);
+                      const displayPath = f.origPath ? `${f.origPath} → ${f.path}` : f.path;
+                      return `
+                        <label class="wb-commit-file-row">
+                          <input type="checkbox" data-file-idx="${idx}" checked />
+                          <span class="wb-commit-status-tag ${cls}">${escapeHtml(f.statusLabel)}</span>
+                          <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--wb-mono);font-size:11px;" title="${escapeHtml(displayPath)}">${escapeHtml(displayPath)}</span>
+                        </label>`;
+                    })
+                    .join("")
+            }
+          </div>
+          <label style="display:grid;gap:4px;">
+            <span style="font-weight:600;">提交摘要 (Summary) <span style="color:var(--wb-danger);">*</span></span>
+            <input id="cm-summary" class="wb-input" type="text" placeholder="简要说明本次改动，如 feat: add push modal" value="${escapeHtml(draftSummary)}" />
+          </label>
+          <label style="display:grid;gap:4px;">
+            <span style="font-weight:600;">详细描述 (Description，可选)</span>
+            <textarea id="cm-desc" class="wb-textarea" placeholder="补充改动背景或细节…">${escapeHtml(draftDesc)}</textarea>
+          </label>
+          <div style="font-size:11px;color:var(--wb-muted);">提示：在摘要或描述框中按 <code>Ctrl+Enter</code> 可直接提交。</div>
+        </div>
+        <div class="wb-modal-footer">
+          <button type="button" class="wb-btn wb-btn-ghost spring-btn" id="cm-cancel">取消</button>
+          <button type="button" class="wb-btn wb-btn-secondary spring-btn" id="cm-commit-only" ${files.length === 0 ? "disabled" : ""}>仅提交 (Commit)</button>
+          <button type="button" class="wb-btn spring-btn" id="cm-commit-push" ${files.length === 0 || !canPushAfter ? "disabled" : ""} title="${canPushAfter ? "先执行本地提交，再自动推送到远程仓库" : "需处于本地分支且已关联远程仓库"}">提交并推送 (Commit &amp; Push)</button>
+        </div>
+      `;
+
+      const toggleAllEl = modalBox.querySelector<HTMLInputElement>("#cm-toggle-all")!;
+      const countLabelEl = modalBox.querySelector<HTMLElement>("#cm-count-label")!;
+      const summaryInput = modalBox.querySelector<HTMLInputElement>("#cm-summary")!;
+      const descInput = modalBox.querySelector<HTMLTextAreaElement>("#cm-desc")!;
+      const btnOnly = modalBox.querySelector<HTMLButtonElement>("#cm-commit-only")!;
+      const btnPush = modalBox.querySelector<HTMLButtonElement>("#cm-commit-push")!;
+
+      const syncSelectionUi = () => {
+        countLabelEl.textContent = `已选 ${selected.size} / ${files.length} 个变更文件`;
+        toggleAllEl.checked = files.length > 0 && selected.size === files.length;
+        toggleAllEl.indeterminate = selected.size > 0 && selected.size < files.length;
+      };
+
+      summaryInput.addEventListener("input", () => {
+        draftSummary = summaryInput.value;
+      });
+      descInput.addEventListener("input", () => {
+        draftDesc = descInput.value;
+      });
+
+      toggleAllEl.addEventListener("change", () => {
+        const checked = toggleAllEl.checked;
+        selected.clear();
+        modalBox.querySelectorAll<HTMLInputElement>("[data-file-idx]").forEach((cb) => {
+          cb.checked = checked;
+          if (checked) selected.add(Number(cb.dataset.fileIdx));
+        });
+        syncSelectionUi();
+      });
+
+      modalBox.querySelectorAll<HTMLInputElement>("[data-file-idx]").forEach((cb) => {
+        cb.addEventListener("change", () => {
+          const idx = Number(cb.dataset.fileIdx);
+          if (cb.checked) selected.add(idx);
+          else selected.delete(idx);
+          syncSelectionUi();
+        });
+      });
+
+      const executeCommit = async (andPush: boolean) => {
+        const summary = summaryInput.value.trim();
+        const description = descInput.value.trim();
+        if (!summary) {
+          showToast("请输入提交摘要（Summary）", true);
+          summaryInput.focus();
+          return;
+        }
+        if (selected.size === 0) {
+          showToast("请至少勾选一个要提交的文件", true);
+          return;
+        }
+
+        const stageAll = selected.size === files.length;
+        const selectedFiles: string[] = [];
+        if (!stageAll) {
+          const seen = new Set<string>();
+          for (const idx of selected) {
+            const f = files[idx];
+            if (!f) continue;
+            if (f.origPath && !seen.has(f.origPath)) {
+              seen.add(f.origPath);
+              selectedFiles.push(f.origPath);
+            }
+            if (!seen.has(f.path)) {
+              seen.add(f.path);
+              selectedFiles.push(f.path);
+            }
+          }
+        }
+
+        btnOnly.disabled = true;
+        btnPush.disabled = true;
+        if (andPush) btnPush.textContent = "提交中…";
+        else btnOnly.textContent = "提交中…";
+
+        const repoPath = localState.resolvedPath;
+        let commitRes: any;
+        try {
+          commitRes = await transport.invoke("app_git_action", {
+            path: repoPath,
+            action: "commit",
+            message: summary,
+            ...(description ? { description } : {}),
+            ...(stageAll ? { stageAll: true } : { files: selectedFiles })
+          });
+          if (commitRes.recentPaths) populateRecentPaths(commitRes.recentPaths);
+          if (commitRes.local) renderLocalState(commitRes.local, true);
+          triggerStageRecoil(wbStage);
+        } catch (err: any) {
+          showToast(err?.message || String(err), true);
+          btnOnly.disabled = false;
+          btnPush.disabled = !canPushAfter;
+          btnOnly.textContent = "仅提交 (Commit)";
+          btnPush.textContent = "提交并推送 (Commit & Push)";
+          return;
+        }
+
+        if (!andPush) {
+          closeModal();
+          showToast(
+            commitRes.commitSha
+              ? `已提交 ${commitRes.commitSha}: ${summary}`
+              : commitRes.message || "提交成功"
+          );
+          return;
+        }
+
+        btnPush.textContent = "推送中…";
+        try {
+          const pushRes = await transport.invoke("app_git_action", {
+            path: repoPath,
+            action: "push"
+          });
+          if (pushRes.recentPaths) populateRecentPaths(pushRes.recentPaths);
+          if (pushRes.local) renderLocalState(pushRes.local, true);
+          triggerStageRecoil(wbStage);
+          closeModal();
+          showToast(
+            `提交${commitRes.commitSha ? ` (${commitRes.commitSha})` : ""}并推送成功：${pushRes.message || ""}`
+          );
+        } catch (err: any) {
+          closeModal();
+          showToast(
+            `本地提交${commitRes.commitSha ? ` (${commitRes.commitSha})` : ""}已成功，但推送失败：${err?.message || String(err)}`,
+            true
+          );
+        }
+      };
+
+      const onHotkey = (e: KeyboardEvent) => {
+        if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+          e.preventDefault();
+          void executeCommit(false);
+        }
+      };
+      summaryInput.addEventListener("keydown", onHotkey);
+      descInput.addEventListener("keydown", onHotkey);
+
+      modalBox.querySelector("#cm-close")?.addEventListener("click", closeModal);
+      modalBox.querySelector("#cm-cancel")?.addEventListener("click", closeModal);
+      modalBox.querySelector("#cm-refresh")?.addEventListener("click", () => {
+        draftSummary = summaryInput.value;
+        draftDesc = descInput.value;
+        void loadAndRender();
+      });
+      btnOnly.addEventListener("click", () => void executeCommit(false));
+      btnPush.addEventListener("click", () => void executeCommit(true));
+
+      setTimeout(() => summaryInput.focus(), 30);
+    } catch (err: any) {
+      showToast(err?.message || String(err), true);
+      closeModal();
+    }
+  };
+
+  await loadAndRender();
+}
+
+function openPushModal(): void {
+  if (!localState?.isGitRepo || !localState?.resolvedPath) return;
+  const info = getPushTargetInfo(localState);
+  if (info.error) {
+    showToast(info.error, true);
+    return;
+  }
+
+  const wt = localState.workingTree || { total: 0 };
+  modalBackdrop.hidden = false;
+  modalBox.className = "wb-modal";
+  modalBox.innerHTML = `
+    <div class="wb-modal-header">
+      <span>推送到远程仓库 (git push)</span>
+      <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" id="pm-close">✕</button>
+    </div>
+    <div class="wb-modal-body" style="display:grid;gap:10px;">
+      <div class="wb-push-summary">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <span style="font-weight:700;">${escapeHtml(info.branchName)} → ${escapeHtml(info.remoteName)}/${escapeHtml(info.branchName)}</span>
+          <span class="wb-badge" style="${
+            info.ahead > 0
+              ? "color:var(--wb-accent);border-color:color-mix(in srgb,var(--wb-accent) 45%,transparent);background:color-mix(in srgb,var(--wb-accent) 14%,transparent);"
+              : ""
+          }">${
+            info.needsUpstream
+              ? "首次推送并建立上游跟踪"
+              : info.ahead > 0
+                ? `领先远端 ${info.ahead} 个提交`
+                : "与远端已同步"
+          }</span>
+        </div>
+        ${
+          info.behind > 0
+            ? `<div style="font-size:11px;color:var(--wb-warning);">远端领先本地 ${info.behind} 个提交，若被拒绝请先执行 Pull。</div>`
+            : ""
+        }
+        <div class="wb-cmd-preview">$ ${escapeHtml(info.pushCmd)}</div>
+      </div>
+      ${
+        wt.total > 0
+          ? `<div class="wb-warn-banner">
+              <span>当前工作区有 <strong>${wt.total}</strong> 个未提交改动（不会随本次 Push 推送）。</span>
+              <button type="button" class="wb-btn wb-btn-secondary wb-btn-xs spring-btn" id="pm-go-commit">去提交改动</button>
+            </div>`
+          : ""
+      }
+    </div>
+    <div class="wb-modal-footer">
+      <button type="button" class="wb-btn wb-btn-ghost spring-btn" id="pm-cancel">取消</button>
+      <button type="button" class="wb-btn wb-btn-secondary spring-btn" id="pm-open-term">在终端运行</button>
+      <button type="button" class="wb-btn spring-btn" id="pm-confirm">确认推送 (Push)</button>
+    </div>
+  `;
+
+  modalBox.querySelector("#pm-close")?.addEventListener("click", closeModal);
+  modalBox.querySelector("#pm-cancel")?.addEventListener("click", closeModal);
+  modalBox.querySelector("#pm-go-commit")?.addEventListener("click", () => {
+    void openCommitModal();
+  });
+  modalBox.querySelector("#pm-open-term")?.addEventListener("click", () => {
+    closeModal();
+    workbenchTerminal.open(info.pushCmd);
+  });
+
+  const btnConfirm = modalBox.querySelector<HTMLButtonElement>("#pm-confirm")!;
+  btnConfirm.addEventListener("click", async () => {
+    btnConfirm.disabled = true;
+    btnConfirm.textContent = "推送中…";
+    try {
+      const res = await transport.invoke("app_git_action", {
+        path: localState.resolvedPath,
+        action: "push",
+        target: info.branchName,
+        remote: info.remoteName,
+        setUpstream: info.needsUpstream
+      });
+      if (res.recentPaths) populateRecentPaths(res.recentPaths);
+      if (res.local) renderLocalState(res.local, true);
+      triggerStageRecoil(wbStage);
+      closeModal();
+      showToast(res.message || "推送成功");
+    } catch (err: any) {
+      btnConfirm.disabled = false;
+      btnConfirm.textContent = "确认推送 (Push)";
+      showToast(err?.message || String(err), true);
+    }
+  });
 }
 
 function openTokenModal(): void {
@@ -1327,10 +1801,13 @@ btnToggleHaptic.addEventListener("click", () => {
 });
 
 btnNewBranch.addEventListener("click", () => openNewBranchModal());
+btnGitCommit.addEventListener("click", () => void openCommitModal());
 btnStashPush.addEventListener("click", () => void runLocalGitAction("stash_push"));
 btnStashPop.addEventListener("click", () => void runLocalGitAction("stash_pop"));
 btnGitFetch.addEventListener("click", () => void runLocalGitAction("fetch"));
 btnGitPull.addEventListener("click", () => void runLocalGitAction("pull"));
+btnGitPush.addEventListener("click", () => openPushModal());
+btnToggleTerminal.addEventListener("click", () => workbenchTerminal.toggle());
 
 document.querySelectorAll<HTMLButtonElement>(".wb-subtab[data-local-view]").forEach((btn) => {
   btn.addEventListener("click", () => {
