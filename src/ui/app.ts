@@ -501,6 +501,9 @@ const localCanvas = new InteractiveGitCanvas(localCanvasWrap, {
     modalBox.innerHTML = html;
     bind(modalBox, closeModal);
   },
+  onCompareCommits: (baseSha, headSha) => {
+    void openLocalRichDiffModal(headSha, baseSha);
+  },
   onShowToast: showToast
 });
 

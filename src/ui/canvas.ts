@@ -72,6 +72,7 @@ export interface CanvasCallbacks {
   onShowBranchMenu: (branchName: string, clientX: number, clientY: number) => void;
   onOpenModal: (html: string, bind: (modalEl: HTMLElement, close: () => void) => void) => void;
   onShowToast: (msg: string, isError?: boolean) => void;
+  onCompareCommits?: (baseSha: string, headSha: string) => void;
 }
 
 interface PositionedNode {
@@ -361,6 +362,13 @@ export class InteractiveGitCanvas {
   private selectedOid: string | null = null;
   private data: CanvasData | null = null;
   private lastLayout: ReturnType<typeof layoutCanvasGraph> | null = null;
+  private pairMode = false;
+  private pairSource: {
+    kind: "branch" | "commit";
+    sha: string;
+    branchName?: string;
+    isCurrent?: boolean;
+  } | null = null;
 
   constructor(
     private readonly container: HTMLElement,
@@ -368,6 +376,13 @@ export class InteractiveGitCanvas {
   ) {}
 
   public setData(data: CanvasData): void {
+    if (this.pairSource) {
+      const repoChanged = this.data && this.data.repoId !== data.repoId;
+      const missingSha = !data.commits.some((c) => c.oid === this.pairSource!.sha);
+      if (repoChanged || missingSha) {
+        this.pairSource = null;
+      }
+    }
     this.data = data;
     this.render();
   }
@@ -560,9 +575,13 @@ export class InteractiveGitCanvas {
         <div class="ic-toolbar">
           <div class="ic-legend">
             <span class="ic-time-axis">时间顺序：旧提交 ──────→ 新提交</span>
-            <span class="ic-tip">拖「便利贴」或节点体验 Merge / Rebase 预演</span>
+            <span class="ic-tip">拖「便利贴」靠近边缘可自动滚屏 · 按住 Shift 或点「🔗 双选」可跨屏配对操作</span>
           </div>
           <div class="ic-controls">
+            <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn ${this.pairMode ? "active-util" : ""}" id="ic-pair-mode-btn"
+              title="开启双选模式（也可随时按住 Shift 依次点击两个分支或提交）">
+              🔗 双选操作
+            </button>
             <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" id="ic-undo-btn"
               ${data.undoTop ? "" : "disabled"}
               title="${data.undoTop ? escapeHtml(data.undoTop.label) : "暂无可撤销的画布操作"}">
@@ -576,6 +595,23 @@ export class InteractiveGitCanvas {
             </div>
           </div>
         </div>
+
+        ${
+          this.pairMode || this.pairSource
+            ? `<div class="ic-pair-banner">
+                <span>${
+                  this.pairSource
+                    ? `① 已选起点：<strong>${escapeHtml(
+                        this.pairSource.kind === "branch" && this.pairSource.branchName
+                          ? `分支 ${this.pairSource.branchName}`
+                          : `提交 ${shortSha(this.pairSource.sha)}`
+                      )}</strong> → 请点击第 2 个目标「分支」或「提交」弹出操作面板`
+                    : "🔗 双选模式：请点击第 1 个「分支便利贴」或「提交圆点」作为起点（按 Esc 退出）"
+                }</span>
+                <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" id="ic-pair-cancel">${this.pairSource ? "取消" : "退出"}</button>
+              </div>`
+            : ""
+        }
 
         ${
           data.inProgress.kind
@@ -636,7 +672,7 @@ export class InteractiveGitCanvas {
                            </div>`
                         : currentSticky
                           ? `<div class="ic-sticky-stack top">
-                               <div class="ic-sticky head-sticky" data-drag-kind="branch" data-branch-name="${escapeHtml(currentSticky.name)}" data-origin-sha="${escapeHtml(node.commit.oid)}" data-is-current="true" title="点击或拖拽到其他分支/提交">
+                               <div class="ic-sticky head-sticky ${this.pairSource?.kind === "branch" && this.pairSource.branchName === currentSticky.name ? "ic-pair-source" : ""}" data-drag-kind="branch" data-branch-name="${escapeHtml(currentSticky.name)}" data-origin-sha="${escapeHtml(node.commit.oid)}" data-is-current="true" title="点击或拖拽到其他分支/提交">
                                  <span>HEAD → ${escapeHtml(currentSticky.name)}</span>
                                </div>
                                <div class="ic-stem" style="background:var(--wb-accent);"></div>
@@ -651,7 +687,7 @@ export class InteractiveGitCanvas {
                                ${otherLocals
                                  .map(
                                    (b) => `
-                                 <div class="ic-sticky branch-sticky" style="--st-color:${color};"
+                                 <div class="ic-sticky branch-sticky ${this.pairSource?.kind === "branch" && this.pairSource.branchName === b.name ? "ic-pair-source" : ""}" style="--st-color:${color};"
                                    data-drag-kind="branch" data-branch-name="${escapeHtml(b.name)}"
                                    data-origin-sha="${escapeHtml(node.commit.oid)}" data-is-current="false"
                                    title="点击菜单，或拖拽到目标分支/圆点（Merge / Rebase / 移动指针）">
@@ -672,8 +708,13 @@ export class InteractiveGitCanvas {
                            </div>`
                         : "";
 
+                    const isPairCommitSource =
+                      !node.isWorktree &&
+                      this.pairSource?.kind === "commit" &&
+                      this.pairSource.sha === node.commit.oid;
+
                     return `
-                      <div class="ic-node-anchor ${node.isWorktree ? "worktree" : ""} ${isHead ? "is-head" : ""} ${isSelected ? "is-selected" : ""}"
+                      <div class="ic-node-anchor ${node.isWorktree ? "worktree" : ""} ${isHead ? "is-head" : ""} ${isSelected ? "is-selected" : ""} ${isPairCommitSource ? "ic-pair-source" : ""}"
                         data-node-oid="${escapeHtml(node.commit.oid)}"
                         style="left:${node.x}px;top:${node.y}px;--node-color:${color};">
                         ${topStickyHtml}
@@ -721,6 +762,21 @@ export class InteractiveGitCanvas {
     const ghostTether = this.container.querySelector<SVGPathElement>("#ic-ghost-tether")!;
 
     // Toolbar controls
+    this.container.querySelector("#ic-pair-mode-btn")?.addEventListener("click", () => {
+      triggerForceFeedback("press");
+      this.pairMode = !this.pairMode;
+      if (!this.pairMode) {
+        this.pairSource = null;
+      }
+      this.render();
+    });
+
+    this.container.querySelector("#ic-pair-cancel")?.addEventListener("click", () => {
+      this.pairMode = false;
+      this.pairSource = null;
+      this.render();
+    });
+
     this.container.querySelector("#ic-undo-btn")?.addEventListener("click", () => {
       if (!data.undoTop) return;
       void this.callbacks.onExecuteAction({ action: "undo_canvas_action" });
@@ -750,7 +806,235 @@ export class InteractiveGitCanvas {
       this.callbacks.onAskAiConflict(data.inProgress);
     });
 
-    // Click commit circle to select
+    const byOid = new Map(data.commits.map((c) => [c.oid, c]));
+    const branchShaMap = new Map(data.localBranches.map((b) => [b.name, b.sha]));
+
+    const openCommitToBranchPreview = (originSha: string, destBranch: string, fallbackDestSha?: string) => {
+      const destSha = branchShaMap.get(destBranch) || fallbackDestSha || "";
+      if (isCommitReachableFrom(originSha, destSha, byOid)) {
+        this.callbacks.onShowToast(`分支「${destBranch}」已经包含提交 ${shortSha(originSha)}，无需重复合并或摘取`);
+        return;
+      }
+      const originTipBranch = data.localBranches.find(
+        (b) => b.sha === originSha && b.name !== destBranch
+      );
+      if (originTipBranch) {
+        const pair = this.resolveBranchPairOptions(
+          originTipBranch.name,
+          originSha,
+          originTipBranch.name === data.currentBranch && !data.detachedHead,
+          destBranch,
+          destSha,
+          byOid
+        );
+        if (pair) {
+          this.openActionPreviewModal({
+            ...pair,
+            options: [
+              ...pair.options,
+              { op: "cherry_pick", label: `仅摘取此提交 (${shortSha(originSha)})`, badge: "Cherry-pick" }
+            ],
+            sourceOriginBranch: originTipBranch.name,
+            sourceSha: originSha
+          });
+          return;
+        }
+      }
+      const originBranch = data.localBranches.find(
+        (b) => b.name !== destBranch && isCommitReachableFrom(originSha, b.sha, byOid)
+      )?.name;
+      this.openActionPreviewModal({
+        title: `摘取提交 ${shortSha(originSha)} → ${destBranch}`,
+        options: [{ op: "cherry_pick", label: `Cherry-pick 到 ${destBranch}`, badge: "Cherry-pick" }],
+        sourceBranch: shortSha(originSha),
+        sourceOriginBranch: originBranch,
+        targetBranch: destBranch,
+        sourceSha: originSha,
+        targetSha: destSha,
+        allowDirectionSwap: false
+      });
+    };
+
+    const openTwoCommitQuickModal = (firstSha: string, secondSha: string) => {
+      const firstIsAncestor = isCommitReachableFrom(firstSha, secondSha, byOid);
+      const secondIsAncestor = isCommitReachableFrom(secondSha, firstSha, byOid);
+      const baseSha = secondIsAncestor && !firstIsAncestor ? secondSha : firstSha;
+      const headSha = secondIsAncestor && !firstIsAncestor ? firstSha : secondSha;
+      const firstShort = shortSha(firstSha);
+      const secondShort = shortSha(secondSha);
+      const secondTipBranch = data.localBranches.find((b) => b.sha === secondSha);
+      const canCherryPick = Boolean(secondTipBranch && !isCommitReachableFrom(firstSha, secondSha, byOid));
+      const firstTipBranch = data.localBranches.find((b) => b.sha === firstSha);
+      const canMoveFirstBranch = Boolean(firstTipBranch && firstSha !== secondSha);
+
+      this.callbacks.onOpenModal(
+        `<div class="wb-modal-header">
+           <span>双提交操作：${escapeHtml(firstShort)} ⇄ ${escapeHtml(secondShort)}</span>
+           <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" id="pc-close">✕</button>
+         </div>
+         <div class="wb-modal-body">
+           <div class="ic-pv-explain">已配对两个提交 <code>${escapeHtml(firstShort)}</code> 与 <code>${escapeHtml(secondShort)}</code>，请选择要执行的操作：</div>
+           <div class="ic-pair-commit-actions">
+             <button type="button" class="wb-btn spring-btn" id="pc-diff">🔍 对比这两个提交的代码差异 (Rich Diff: ${escapeHtml(shortSha(baseSha))} → ${escapeHtml(shortSha(headSha))})</button>
+             ${
+               canCherryPick
+                 ? `<button type="button" class="wb-btn wb-btn-secondary spring-btn" id="pc-pick">⇢ 摘取/合并 ${escapeHtml(firstShort)} 到分支 ${escapeHtml(secondTipBranch!.name)}</button>`
+                 : ""
+             }
+             ${
+               canMoveFirstBranch
+                 ? `<button type="button" class="wb-btn wb-btn-secondary spring-btn" id="pc-move">⇄ 移动分支 ${escapeHtml(firstTipBranch!.name)} 指针到 ${escapeHtml(secondShort)}</button>`
+                 : ""
+             }
+             <button type="button" class="wb-btn wb-btn-secondary spring-btn" id="pc-checkout">⚡ 检出目标提交 ${escapeHtml(secondShort)}</button>
+             <button type="button" class="wb-btn wb-btn-secondary spring-btn" id="pc-branch">＋ 基于目标提交 ${escapeHtml(secondShort)} 新建分支</button>
+           </div>
+         </div>
+         <div class="wb-modal-footer">
+           <button type="button" class="wb-btn wb-btn-ghost spring-btn" id="pc-cancel">取消</button>
+         </div>`,
+        (modalEl, close) => {
+          modalEl.querySelector("#pc-close")?.addEventListener("click", close);
+          modalEl.querySelector("#pc-cancel")?.addEventListener("click", close);
+          modalEl.querySelector("#pc-diff")?.addEventListener("click", () => {
+            close();
+            if (this.callbacks.onCompareCommits) {
+              this.callbacks.onCompareCommits(baseSha, headSha);
+            } else {
+              this.callbacks.onShowToast("当前视图未启用提交对比回调");
+            }
+          });
+          modalEl.querySelector("#pc-pick")?.addEventListener("click", () => {
+            close();
+            if (secondTipBranch) {
+              openCommitToBranchPreview(firstSha, secondTipBranch.name, secondSha);
+            }
+          });
+          modalEl.querySelector("#pc-move")?.addEventListener("click", () => {
+            close();
+            if (firstTipBranch) {
+              this.openActionPreviewModal({
+                title: `移动分支 ${firstTipBranch.name} → ${secondShort}`,
+                options: [
+                  { op: "move_branch", label: `把 ${firstTipBranch.name} 指针移动到 ${secondShort}`, badge: "移动便利贴" }
+                ],
+                sourceBranch: firstTipBranch.name,
+                targetBranch: secondShort,
+                sourceSha: firstSha,
+                targetSha: secondSha,
+                allowDirectionSwap: false
+              });
+            }
+          });
+          modalEl.querySelector("#pc-checkout")?.addEventListener("click", () => {
+            close();
+            this.openActionPreviewModal({
+              title: `检出提交 ${secondShort}`,
+              options: [{ op: "checkout", label: `检出历史提交 ${secondShort}`, badge: "Detached HEAD" }],
+              sourceBranch: data.detachedHead ? shortSha(data.headSha) : data.currentBranch,
+              targetSha: secondSha
+            });
+          });
+          modalEl.querySelector("#pc-branch")?.addEventListener("click", () => {
+            close();
+            this.callbacks.onOpenNewBranchModal(secondSha);
+          });
+        }
+      );
+    };
+
+    const handlePairPick = (picked: {
+      kind: "branch" | "commit";
+      sha: string;
+      branchName?: string;
+      isCurrent?: boolean;
+    }) => {
+      triggerForceFeedback("press");
+      if (!this.pairSource) {
+        this.pairSource = picked;
+        this.render();
+        return;
+      }
+      if (
+        picked.kind === this.pairSource.kind &&
+        picked.sha === this.pairSource.sha &&
+        picked.branchName === this.pairSource.branchName
+      ) {
+        this.pairSource = null;
+        this.render();
+        return;
+      }
+
+      const first = this.pairSource;
+      this.pairSource = null;
+      this.pairMode = false;
+      this.render();
+
+      if (first.kind === "branch" && picked.kind === "branch" && first.branchName && picked.branchName) {
+        const resolved = this.resolveBranchPairOptions(
+          first.branchName,
+          first.sha,
+          Boolean(first.isCurrent),
+          picked.branchName,
+          picked.sha,
+          byOid
+        );
+        if (resolved) {
+          this.openActionPreviewModal({ ...resolved, sourceSha: first.sha });
+        }
+        return;
+      }
+
+      if (first.kind === "branch" && picked.kind === "commit" && first.branchName) {
+        const matchingBranch =
+          data.localBranches.find((b) => b.sha === picked.sha && b.name === data.currentBranch && b.name !== first.branchName) ||
+          data.localBranches.find((b) => b.sha === picked.sha && b.name !== first.branchName);
+        if (matchingBranch) {
+          const resolved = this.resolveBranchPairOptions(
+            first.branchName,
+            first.sha,
+            Boolean(first.isCurrent),
+            matchingBranch.name,
+            picked.sha,
+            byOid
+          );
+          if (resolved) {
+            this.openActionPreviewModal({ ...resolved, sourceSha: first.sha });
+          }
+        } else if (picked.sha !== first.sha) {
+          this.openActionPreviewModal({
+            title: `移动分支 ${first.branchName} → ${shortSha(picked.sha)}`,
+            options: [
+              { op: "move_branch", label: `把 ${first.branchName} 指针移动到 ${shortSha(picked.sha)}`, badge: "移动便利贴" }
+            ],
+            sourceBranch: first.branchName,
+            targetBranch: shortSha(picked.sha),
+            sourceSha: first.sha,
+            targetSha: picked.sha,
+            allowDirectionSwap: false
+          });
+        }
+        return;
+      }
+
+      if (first.kind === "commit" && picked.kind === "branch" && picked.branchName) {
+        openCommitToBranchPreview(first.sha, picked.branchName, picked.sha);
+        return;
+      }
+
+      if (first.kind === "commit" && picked.kind === "commit") {
+        const tipBranch =
+          data.localBranches.find((b) => b.sha === picked.sha && b.name === data.currentBranch) ||
+          data.localBranches.find((b) => b.sha === picked.sha);
+        if (tipBranch && !isCommitReachableFrom(first.sha, picked.sha, byOid)) {
+          openCommitToBranchPreview(first.sha, tipBranch.name, picked.sha);
+          return;
+        }
+        openTwoCommitQuickModal(first.sha, picked.sha);
+      }
+    };
+
+    // Click commit circle to select (or pick for pair mode / Shift+Click)
     this.container.querySelectorAll<HTMLButtonElement>(".ic-circle").forEach((btn) => {
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -762,6 +1046,9 @@ export class InteractiveGitCanvas {
         this.container.querySelectorAll<HTMLElement>(".ic-node-anchor").forEach((el) => {
           el.classList.toggle("is-selected", el.dataset.nodeOid === oid);
         });
+        if (this.pairMode || e.shiftKey || Boolean(this.pairSource)) {
+          handlePairPick({ kind: "commit", sha: oid });
+        }
       });
     });
 
@@ -785,9 +1072,6 @@ export class InteractiveGitCanvas {
     });
 
     // Drag & Drop state for stickies, HEAD, fork-handle, and commit-handle
-    const byOid = new Map(data.commits.map((c) => [c.oid, c]));
-    const branchShaMap = new Map(data.localBranches.map((b) => [b.name, b.sha]));
-
     type DragKind = "branch" | "head" | "fork" | "commit";
     interface DragSession {
       kind: DragKind;
@@ -805,6 +1089,14 @@ export class InteractiveGitCanvas {
     }
 
     let drag: DragSession | null = null;
+    let lastClientX = 0;
+    let lastClientY = 0;
+    let trendX = 0;
+    let trendY = 0;
+    let autoScrollRaf: number | null = null;
+
+    const EDGE_ZONE_X = 68;
+    const EDGE_ZONE_Y = 52;
 
     const toCanvasCoords = (clientX: number, clientY: number) => {
       const rect = zoomLayer.getBoundingClientRect();
@@ -818,52 +1110,27 @@ export class InteractiveGitCanvas {
       this.container.querySelectorAll(".drop-target").forEach((el) => el.classList.remove("drop-target"));
     };
 
-    this.container.querySelectorAll<HTMLElement>("[data-drag-kind]").forEach((el) => {
-      el.addEventListener("pointerdown", (e) => {
-        if (e.button !== 0) return;
-        e.stopPropagation();
-        const kind = el.dataset.dragKind as DragKind;
-        const originSha = el.dataset.originSha || "";
-        const originNode = layout.nodeMap.get(originSha);
-        const pt = originNode ? { x: originNode.x, y: originNode.y } : toCanvasCoords(e.clientX, e.clientY);
+    const clearAutoScrollClasses = () => {
+      viewport.classList.remove("autoscroll-left", "autoscroll-right", "autoscroll-top", "autoscroll-bottom");
+    };
 
-        drag = {
-          kind,
-          el,
-          originSha,
-          branchName: el.dataset.branchName,
-          isCurrent: el.dataset.isCurrent === "true",
-          startX: e.clientX,
-          startY: e.clientY,
-          moved: false,
-          startCanvasX: pt.x,
-          startCanvasY: pt.y
-        };
-      });
-    });
-
-    const onPointerMove = (e: PointerEvent) => {
-      if (panning) {
-        viewport.scrollLeft = panScrollLeft - (e.clientX - panStartX);
-        viewport.scrollTop = panScrollTop - (e.clientY - panStartY);
-        return;
+    const stopAutoScroll = () => {
+      if (autoScrollRaf !== null) {
+        cancelAnimationFrame(autoScrollRaf);
+        autoScrollRaf = null;
       }
-      if (!drag) return;
-      const dist = Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY);
-      if (!drag.moved && dist < 7) return;
-      if (!drag.moved) {
-        drag.moved = true;
-        drag.el.classList.add("is-dragging");
-        triggerForceFeedback("press");
-      }
+      clearAutoScrollClasses();
+    };
 
-      const cursorPt = toCanvasCoords(e.clientX, e.clientY);
+    const updateDragTargetAndTether = (clientX: number, clientY: number) => {
+      if (!drag || !drag.moved) return;
+      const cursorPt = toCanvasCoords(clientX, clientY);
       clearDropHighlights();
       drag.hoverTargetOid = undefined;
       drag.hoverTargetBranch = undefined;
 
       // Hit-test sticky targets first (branch-on-branch drop), then commit circles
-      const elUnder = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
+      const elUnder = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
       const targetSticky = elUnder?.closest<HTMLElement>(".ic-sticky[data-branch-name]");
       if (targetSticky && targetSticky !== drag.el && targetSticky.dataset.branchName !== drag.branchName) {
         const tBranch = targetSticky.dataset.branchName || "";
@@ -898,22 +1165,144 @@ export class InteractiveGitCanvas {
             drag.kind !== "commit" ||
             (Boolean(tipBranch) && !isCommitReachableFrom(drag.originSha, bestNode.commit.oid, byOid));
           if (validCommitTarget) {
-            const anchor = this.container.querySelector<HTMLElement>(`.ic-node-anchor[data-node-oid="${CSS.escape(bestNode.commit.oid)}"]`);
+            const anchor = this.container.querySelector<HTMLElement>(
+              `.ic-node-anchor[data-node-oid="${CSS.escape(bestNode.commit.oid)}"]`
+            );
             anchor?.classList.add("drop-target");
           }
           drag.hoverTargetOid = bestNode.commit.oid;
         }
       }
 
-      const endX = drag.hoverTargetOid && layout.nodeMap.has(drag.hoverTargetOid)
-        ? layout.nodeMap.get(drag.hoverTargetOid)!.x
-        : cursorPt.x;
-      const endY = drag.hoverTargetOid && layout.nodeMap.has(drag.hoverTargetOid)
-        ? layout.nodeMap.get(drag.hoverTargetOid)!.y
-        : cursorPt.y;
+      const endX =
+        drag.hoverTargetOid && layout.nodeMap.has(drag.hoverTargetOid)
+          ? layout.nodeMap.get(drag.hoverTargetOid)!.x
+          : cursorPt.x;
+      const endY =
+        drag.hoverTargetOid && layout.nodeMap.has(drag.hoverTargetOid)
+          ? layout.nodeMap.get(drag.hoverTargetOid)!.y
+          : cursorPt.y;
 
       ghostTether.setAttribute("d", cubicPath(drag.startCanvasX, drag.startCanvasY, endX, endY));
       ghostTether.removeAttribute("hidden");
+    };
+
+    const autoScrollStep = () => {
+      if (!drag || !drag.moved || !viewport.isConnected) {
+        stopAutoScroll();
+        return;
+      }
+
+      const rect = viewport.getBoundingClientRect();
+      let vx = 0;
+      let vy = 0;
+
+      const distRight = rect.right - lastClientX;
+      const distLeft = lastClientX - rect.left;
+      const distBottom = rect.bottom - lastClientY;
+      const distTop = lastClientY - rect.top;
+
+      if (
+        distRight < EDGE_ZONE_X &&
+        (trendX >= -1 || distRight < 28) &&
+        viewport.scrollLeft + viewport.clientWidth < viewport.scrollWidth
+      ) {
+        const intensity = Math.min(1.35, Math.max(0, (EDGE_ZONE_X - Math.max(-20, distRight)) / EDGE_ZONE_X));
+        vx = Math.round(4 + intensity * intensity * 16);
+      } else if (distLeft < EDGE_ZONE_X && (trendX <= 1 || distLeft < 28) && viewport.scrollLeft > 0) {
+        const intensity = Math.min(1.35, Math.max(0, (EDGE_ZONE_X - Math.max(-20, distLeft)) / EDGE_ZONE_X));
+        vx = -Math.round(4 + intensity * intensity * 16);
+      }
+
+      if (
+        distBottom < EDGE_ZONE_Y &&
+        (trendY >= -1 || distBottom < 24) &&
+        viewport.scrollTop + viewport.clientHeight < viewport.scrollHeight
+      ) {
+        const intensity = Math.min(1.35, Math.max(0, (EDGE_ZONE_Y - Math.max(-20, distBottom)) / EDGE_ZONE_Y));
+        vy = Math.round(4 + intensity * intensity * 14);
+      } else if (distTop < EDGE_ZONE_Y && (trendY <= 1 || distTop < 24) && viewport.scrollTop > 0) {
+        const intensity = Math.min(1.35, Math.max(0, (EDGE_ZONE_Y - Math.max(-20, distTop)) / EDGE_ZONE_Y));
+        vy = -Math.round(4 + intensity * intensity * 14);
+      }
+
+      viewport.classList.toggle("autoscroll-right", vx > 0);
+      viewport.classList.toggle("autoscroll-left", vx < 0);
+      viewport.classList.toggle("autoscroll-bottom", vy > 0);
+      viewport.classList.toggle("autoscroll-top", vy < 0);
+
+      if (vx !== 0 || vy !== 0) {
+        const prevLeft = viewport.scrollLeft;
+        const prevTop = viewport.scrollTop;
+        viewport.scrollLeft += vx;
+        viewport.scrollTop += vy;
+        if (viewport.scrollLeft !== prevLeft || viewport.scrollTop !== prevTop) {
+          updateDragTargetAndTether(lastClientX, lastClientY);
+        }
+      }
+
+      trendX *= 0.85;
+      trendY *= 0.85;
+      autoScrollRaf = requestAnimationFrame(autoScrollStep);
+    };
+
+    const ensureAutoScrollLoop = () => {
+      if (autoScrollRaf === null) {
+        autoScrollRaf = requestAnimationFrame(autoScrollStep);
+      }
+    };
+
+    this.container.querySelectorAll<HTMLElement>("[data-drag-kind]").forEach((el) => {
+      el.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        const kind = el.dataset.dragKind as DragKind;
+        const originSha = el.dataset.originSha || "";
+        const originNode = layout.nodeMap.get(originSha);
+        const pt = originNode ? { x: originNode.x, y: originNode.y } : toCanvasCoords(e.clientX, e.clientY);
+
+        lastClientX = e.clientX;
+        lastClientY = e.clientY;
+        trendX = 0;
+        trendY = 0;
+
+        drag = {
+          kind,
+          el,
+          originSha,
+          branchName: el.dataset.branchName,
+          isCurrent: el.dataset.isCurrent === "true",
+          startX: e.clientX,
+          startY: e.clientY,
+          moved: false,
+          startCanvasX: pt.x,
+          startCanvasY: pt.y
+        };
+      });
+    });
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (panning) {
+        viewport.scrollLeft = panScrollLeft - (e.clientX - panStartX);
+        viewport.scrollTop = panScrollTop - (e.clientY - panStartY);
+        return;
+      }
+      if (!drag) return;
+      trendX = e.clientX - lastClientX;
+      trendY = e.clientY - lastClientY;
+      lastClientX = e.clientX;
+      lastClientY = e.clientY;
+
+      const dist = Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY);
+      if (!drag.moved && dist < 7) return;
+      if (!drag.moved) {
+        drag.moved = true;
+        drag.el.classList.add("is-dragging");
+        triggerForceFeedback("press");
+      }
+
+      updateDragTargetAndTether(e.clientX, e.clientY);
+      ensureAutoScrollLoop();
     };
 
     const onPointerUp = (e: PointerEvent) => {
@@ -921,6 +1310,7 @@ export class InteractiveGitCanvas {
         panning = false;
         viewport.classList.remove("is-panning");
       }
+      stopAutoScroll();
       if (!drag) return;
       const session = drag;
       drag = null;
@@ -930,7 +1320,16 @@ export class InteractiveGitCanvas {
 
       if (!session.moved) {
         if (session.kind === "branch" && session.branchName) {
-          this.callbacks.onShowBranchMenu(session.branchName, e.clientX, e.clientY);
+          if (this.pairMode || e.shiftKey || Boolean(this.pairSource)) {
+            handlePairPick({
+              kind: "branch",
+              sha: session.originSha,
+              branchName: session.branchName,
+              isCurrent: session.isCurrent
+            });
+          } else {
+            this.callbacks.onShowBranchMenu(session.branchName, e.clientX, e.clientY);
+          }
         } else if (session.kind === "fork") {
           this.callbacks.onOpenNewBranchModal(session.originSha);
         }
@@ -967,60 +1366,17 @@ export class InteractiveGitCanvas {
 
       if (session.kind === "commit") {
         if (!session.hoverTargetOid && !session.hoverTargetBranch) return;
-        const tipBr = !session.hoverTargetBranch && session.hoverTargetOid
-          ? (
-              data.localBranches.find((b) => b.sha === session.hoverTargetOid && b.name === data.currentBranch) ||
+        const tipBr =
+          !session.hoverTargetBranch && session.hoverTargetOid
+            ? data.localBranches.find((b) => b.sha === session.hoverTargetOid && b.name === data.currentBranch) ||
               data.localBranches.find((b) => b.sha === session.hoverTargetOid)
-            )
-          : undefined;
+            : undefined;
         const destBranch = session.hoverTargetBranch || tipBr?.name;
         if (!destBranch) {
           this.callbacks.onShowToast("请将「⇢」拖到目标分支的便利贴或末端节点上");
           return;
         }
-        const destSha = branchShaMap.get(destBranch) || session.hoverTargetOid || "";
-        if (isCommitReachableFrom(session.originSha, destSha, byOid)) {
-          this.callbacks.onShowToast(`分支「${destBranch}」已经包含提交 ${shortSha(session.originSha)}，无需重复合并或摘取`);
-          return;
-        }
-        const originTipBranch = data.localBranches.find(
-          (b) => b.sha === session.originSha && b.name !== destBranch
-        );
-        if (originTipBranch) {
-          const pair = this.resolveBranchPairOptions(
-            originTipBranch.name,
-            session.originSha,
-            originTipBranch.name === data.currentBranch && !data.detachedHead,
-            destBranch,
-            destSha,
-            byOid
-          );
-          if (pair) {
-            this.openActionPreviewModal({
-              ...pair,
-              options: [
-                ...pair.options,
-                { op: "cherry_pick", label: `仅摘取此提交 (${shortSha(session.originSha)})`, badge: "Cherry-pick" }
-              ],
-              sourceOriginBranch: originTipBranch.name,
-              sourceSha: session.originSha
-            });
-            return;
-          }
-        }
-        const originBranch = data.localBranches.find(
-          (b) => b.name !== destBranch && isCommitReachableFrom(session.originSha, b.sha, byOid)
-        )?.name;
-        this.openActionPreviewModal({
-          title: `摘取提交 ${shortSha(session.originSha)} → ${destBranch}`,
-          options: [{ op: "cherry_pick", label: `Cherry-pick 到 ${destBranch}`, badge: "Cherry-pick" }],
-          sourceBranch: shortSha(session.originSha),
-          sourceOriginBranch: originBranch,
-          targetBranch: destBranch,
-          sourceSha: session.originSha,
-          targetSha: destSha,
-          allowDirectionSwap: false
-        });
+        openCommitToBranchPreview(session.originSha, destBranch, session.hoverTargetOid);
         return;
       }
 
@@ -1077,16 +1433,33 @@ export class InteractiveGitCanvas {
       }
     };
 
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && (this.pairMode || this.pairSource)) {
+        this.pairMode = false;
+        this.pairSource = null;
+        this.render();
+      }
+    };
+
+    const onWindowBlur = () => {
+      stopAutoScroll();
+    };
+
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp, { once: false });
     window.addEventListener("pointercancel", onPointerUp, { once: false });
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("blur", onWindowBlur);
 
     // Clean up window listeners when canvas is re-rendered
     const observer = new MutationObserver(() => {
       if (!viewport.isConnected) {
+        stopAutoScroll();
         window.removeEventListener("pointermove", onPointerMove);
         window.removeEventListener("pointerup", onPointerUp);
         window.removeEventListener("pointercancel", onPointerUp);
+        window.removeEventListener("keydown", onKeyDown);
+        window.removeEventListener("blur", onWindowBlur);
         observer.disconnect();
       }
     });

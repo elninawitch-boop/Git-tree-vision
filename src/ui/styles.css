@@ -1482,6 +1482,108 @@ web-git-graph {
   font-size: 12px;
 }
 
+/* Edge Auto-Scroll Glow Feedback */
+.ic-viewport.autoscroll-right {
+  box-shadow: inset -18px 0 22px -12px color-mix(in srgb, var(--wb-accent) 42%, transparent);
+}
+
+.ic-viewport.autoscroll-left {
+  box-shadow: inset 18px 0 22px -12px color-mix(in srgb, var(--wb-accent) 42%, transparent);
+}
+
+.ic-viewport.autoscroll-bottom {
+  box-shadow: inset 0 -18px 22px -12px color-mix(in srgb, var(--wb-accent) 42%, transparent);
+}
+
+.ic-viewport.autoscroll-top {
+  box-shadow: inset 0 18px 22px -12px color-mix(in srgb, var(--wb-accent) 42%, transparent);
+}
+
+/* Pair Selection Mode Banner & Source Highlight */
+.ic-pair-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  background: color-mix(in srgb, var(--wb-accent) 12%, var(--wb-bg));
+  border-bottom: 1px solid color-mix(in srgb, var(--wb-accent) 42%, var(--wb-border));
+  color: var(--wb-accent);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.ic-node-anchor.ic-pair-source .ic-circle {
+  transform: scale(1.22);
+  border-color: var(--wb-accent) !important;
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--wb-accent) 46%, transparent);
+  animation: ic-pair-pulse 1.2s ease-in-out infinite;
+}
+
+.ic-node-anchor.ic-pair-source .ic-circle-wrap::before {
+  content: "①";
+  position: absolute;
+  top: -12px;
+  left: -12px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--wb-accent);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+  z-index: 6;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+
+.ic-sticky.ic-pair-source {
+  position: relative;
+  border-color: var(--wb-accent) !important;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--wb-accent) 42%, transparent);
+  animation: ic-pair-pulse 1.2s ease-in-out infinite;
+}
+
+.ic-sticky.ic-pair-source::before {
+  content: "①";
+  position: absolute;
+  top: -8px;
+  left: -8px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--wb-accent);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+
+@keyframes ic-pair-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--wb-accent) 36%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 8px color-mix(in srgb, var(--wb-accent) 56%, transparent);
+  }
+}
+
+.ic-pair-commit-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.ic-pair-commit-actions .wb-btn {
+  justify-content: flex-start;
+  height: 34px;
+  padding: 0 12px;
+}
+
 /* ==========================================================
    COMMIT / PUSH ACTION BUTTON HIGHLIGHTS
    ========================================================== */
