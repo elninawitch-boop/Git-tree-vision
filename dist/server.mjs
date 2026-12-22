@@ -30878,7 +30878,11 @@ var GitWorkbenchEngine = class {
             hasWt = false;
           }
           if (hasWt) {
-            spawn2("wt.exe", ["-d", workDir], { detached: true, stdio: "ignore" }).unref();
+            spawn2("wt.exe", ["-d", workDir, "powershell.exe", "-NoExit"], {
+              cwd: workDir,
+              detached: true,
+              stdio: "ignore"
+            }).unref();
           } else {
             const escaped = workDir.replace(/'/g, "''");
             spawn2(
@@ -30892,11 +30896,13 @@ var GitWorkbenchEngine = class {
                 "-Command",
                 `Set-Location -LiteralPath '${escaped}'`
               ],
-              { detached: true, stdio: "ignore" }
+              { cwd: workDir, detached: true, stdio: "ignore", windowsHide: true }
             ).unref();
           }
+          outputMsg = `\u5DF2\u5728 PowerShell \u7EC8\u7AEF\u6253\u5F00\u76EE\u5F55: ${workDir}`;
         } else if (process.platform === "darwin") {
           spawn2("open", ["-a", "Terminal", workDir], { detached: true, stdio: "ignore" }).unref();
+          outputMsg = `\u5DF2\u5728\u7CFB\u7EDF\u7EC8\u7AEF\u4E2D\u6253\u5F00\uFF1A${workDir}`;
         } else {
           const candidates = [
             { cmd: "x-terminal-emulator", args: [] },
@@ -30917,8 +30923,8 @@ var GitWorkbenchEngine = class {
           if (!launched) {
             throw new Error("\u672A\u627E\u5230\u53EF\u7528\u7684\u7CFB\u7EDF\u7EC8\u7AEF\u7A0B\u5E8F");
           }
+          outputMsg = `\u5DF2\u5728\u7CFB\u7EDF\u7EC8\u7AEF\u4E2D\u6253\u5F00\uFF1A${workDir}`;
         }
-        outputMsg = `\u5DF2\u5728\u7CFB\u7EDF\u7EC8\u7AEF\u4E2D\u6253\u5F00\uFF1A${workDir}`;
         const updated3 = await this.inspectLocalPath(workDir);
         return {
           text: outputMsg,

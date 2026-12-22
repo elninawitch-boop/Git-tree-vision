@@ -31,7 +31,6 @@ import {
   triggerForceFeedback,
   triggerStageRecoil
 } from "./tactile";
-import { WorkbenchTerminal } from "./terminal";
 
 /* ==========================================================
    HOST-AGNOSTIC TRANSPORT & <web-git-graph> PROVIDERS
@@ -344,7 +343,6 @@ function renderLocalState(local: any, mountGraphIfChanged = true): void {
     selectionFooter.hidden = true;
     renderNonGitEmptyState(local);
     syncLayoutVisibility();
-    workbenchTerminal.syncContext();
     return;
   }
 
@@ -443,7 +441,6 @@ function renderLocalState(local: any, mountGraphIfChanged = true): void {
   }
 
   syncLayoutVisibility();
-  workbenchTerminal.syncContext();
 
   if (mountGraphIfChanged && local.repoId) {
     if (currentLocalRepoId !== local.repoId || !localGraphEl.provider) {
@@ -507,21 +504,30 @@ const localCanvas = new InteractiveGitCanvas(localCanvasWrap, {
   onShowToast: showToast
 });
 
-const workbenchTerminal = new WorkbenchTerminal($("terminal-drawer"), transport, {
-  getContext: () => ({
-    cwd: localState?.resolvedPath || localState?.requestedPath || "",
-    branch: localState?.detachedHead ? "HEAD" : localState?.currentBranch || "",
-    isGitRepo: Boolean(localState?.isGitRepo)
-  }),
-  onRepoUpdated: (local, recentPaths) => {
-    if (recentPaths) populateRecentPaths(recentPaths);
-    if (local) renderLocalState(local, true);
-  },
-  onShowToast: showToast,
-  onVisibilityChange: (open) => {
-    btnToggleTerminal.classList.toggle("active-util", open);
+async function openSystemTerminal(copyCommand?: string): Promise<void> {
+  const cwd = localState?.resolvedPath || localState?.requestedPath || localPathInput.value.trim();
+  if (!cwd) {
+    showToast("请先选择或输入本地工作区路径", true);
+    return;
   }
-});
+  if (copyCommand) {
+    try {
+      await navigator.clipboard?.writeText(copyCommand);
+    } catch {
+      // ignore clipboard permission issues
+    }
+  }
+  try {
+    const res = await transport.openExternalTerminal(cwd);
+    if (copyCommand) {
+      showToast(`已打开 PowerShell（已复制命令 ${copyCommand}，右键粘贴即可执行）`);
+    } else {
+      showToast(res?.message || `已在 PowerShell 终端打开: ${cwd}`);
+    }
+  } catch (err: any) {
+    showToast(`打开 PowerShell 终端失败：${err?.message || String(err)}`, true);
+  }
+}
 
 async function loadLocalCanvasData(): Promise<void> {
   if (!localState?.isGitRepo || !localState?.repoId) return;
@@ -585,7 +591,7 @@ function renderNonGitEmptyState(local: any): void {
   });
 
   localEmptyView.querySelector("#empty-terminal-btn")?.addEventListener("click", () => {
-    workbenchTerminal.open();
+    void openSystemTerminal();
   });
 
   localEmptyView.querySelector("#empty-remote-btn")?.addEventListener("click", () => {
@@ -1370,7 +1376,7 @@ function openPushModal(): void {
   });
   modalBox.querySelector("#pm-open-term")?.addEventListener("click", () => {
     closeModal();
-    workbenchTerminal.open(info.pushCmd);
+    void openSystemTerminal(info.pushCmd);
   });
 
   const btnConfirm = modalBox.querySelector<HTMLButtonElement>("#pm-confirm")!;
@@ -1810,7 +1816,7 @@ btnStashPop.addEventListener("click", () => void runLocalGitAction("stash_pop"))
 btnGitFetch.addEventListener("click", () => void runLocalGitAction("fetch"));
 btnGitPull.addEventListener("click", () => void runLocalGitAction("pull"));
 btnGitPush.addEventListener("click", () => openPushModal());
-btnToggleTerminal.addEventListener("click", () => workbenchTerminal.toggle());
+btnToggleTerminal.addEventListener("click", () => void openSystemTerminal());
 
 document.querySelectorAll<HTMLButtonElement>(".wb-subtab[data-local-view]").forEach((btn) => {
   btn.addEventListener("click", () => {

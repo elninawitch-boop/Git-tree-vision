@@ -1182,7 +1182,11 @@ export class GitWorkbenchEngine {
             hasWt = false;
           }
           if (hasWt) {
-            spawn("wt.exe", ["-d", workDir], { detached: true, stdio: "ignore" }).unref();
+            spawn("wt.exe", ["-d", workDir, "powershell.exe", "-NoExit"], {
+              cwd: workDir,
+              detached: true,
+              stdio: "ignore"
+            }).unref();
           } else {
             const escaped = workDir.replace(/'/g, "''");
             spawn(
@@ -1196,11 +1200,13 @@ export class GitWorkbenchEngine {
                 "-Command",
                 `Set-Location -LiteralPath '${escaped}'`
               ],
-              { detached: true, stdio: "ignore" }
+              { cwd: workDir, detached: true, stdio: "ignore", windowsHide: true }
             ).unref();
           }
+          outputMsg = `已在 PowerShell 终端打开目录: ${workDir}`;
         } else if (process.platform === "darwin") {
           spawn("open", ["-a", "Terminal", workDir], { detached: true, stdio: "ignore" }).unref();
+          outputMsg = `已在系统终端中打开：${workDir}`;
         } else {
           const candidates = [
             { cmd: "x-terminal-emulator", args: [] as string[] },
@@ -1222,8 +1228,8 @@ export class GitWorkbenchEngine {
           if (!launched) {
             throw new Error("未找到可用的系统终端程序");
           }
+          outputMsg = `已在系统终端中打开：${workDir}`;
         }
-        outputMsg = `已在系统终端中打开：${workDir}`;
         const updated = await this.inspectLocalPath(workDir);
         return {
           text: outputMsg,

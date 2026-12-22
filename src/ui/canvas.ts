@@ -665,14 +665,14 @@ export class InteractiveGitCanvas {
                     const topStickyHtml =
                       isHead && data.detachedHead
                         ? `<div class="ic-sticky-stack top">
-                             <div class="ic-sticky head-sticky" data-drag-kind="head" data-origin-sha="${escapeHtml(node.commit.oid)}" title="按住拖拽切换 HEAD 位置">
+                             <div class="ic-sticky head-sticky" draggable="false" data-drag-kind="head" data-origin-sha="${escapeHtml(node.commit.oid)}" title="按住拖拽切换 HEAD 位置">
                                <span>HEAD (游离)</span>
                              </div>
                              <div class="ic-stem" style="background:var(--wb-accent);"></div>
                            </div>`
                         : currentSticky
                           ? `<div class="ic-sticky-stack top">
-                               <div class="ic-sticky head-sticky ${this.pairSource?.kind === "branch" && this.pairSource.branchName === currentSticky.name ? "ic-pair-source" : ""}" data-drag-kind="branch" data-branch-name="${escapeHtml(currentSticky.name)}" data-origin-sha="${escapeHtml(node.commit.oid)}" data-is-current="true" title="点击或拖拽到其他分支/提交">
+                               <div class="ic-sticky head-sticky ${this.pairSource?.kind === "branch" && this.pairSource.branchName === currentSticky.name ? "ic-pair-source" : ""}" draggable="false" data-drag-kind="branch" data-branch-name="${escapeHtml(currentSticky.name)}" data-origin-sha="${escapeHtml(node.commit.oid)}" data-is-current="true" title="点击或拖拽到其他分支/提交">
                                  <span>HEAD → ${escapeHtml(currentSticky.name)}</span>
                                </div>
                                <div class="ic-stem" style="background:var(--wb-accent);"></div>
@@ -687,7 +687,7 @@ export class InteractiveGitCanvas {
                                ${otherLocals
                                  .map(
                                    (b) => `
-                                 <div class="ic-sticky branch-sticky ${this.pairSource?.kind === "branch" && this.pairSource.branchName === b.name ? "ic-pair-source" : ""}" style="--st-color:${color};"
+                                 <div class="ic-sticky branch-sticky ${this.pairSource?.kind === "branch" && this.pairSource.branchName === b.name ? "ic-pair-source" : ""}" draggable="false" style="--st-color:${color};"
                                    data-drag-kind="branch" data-branch-name="${escapeHtml(b.name)}"
                                    data-origin-sha="${escapeHtml(node.commit.oid)}" data-is-current="false"
                                    title="点击菜单，或拖拽到目标分支/圆点（Merge / Rebase / 移动指针）">
@@ -720,14 +720,16 @@ export class InteractiveGitCanvas {
                         ${topStickyHtml}
                         <div class="ic-circle-wrap">
                           <button type="button" class="ic-circle ${node.commit.parents.length > 1 ? "is-merge" : ""}"
+                            draggable="false"
                             data-circle-oid="${escapeHtml(node.commit.oid)}"
+                            ${!node.isWorktree ? `data-drag-kind="commit" data-origin-sha="${escapeHtml(node.commit.oid)}"` : ""}
                             title="${escapeHtml(node.commit.subject)} (${escapeHtml(shortSha(node.commit.oid))})">
                             <span class="ic-circle-dot"></span>
                           </button>
                           ${
                             !node.isWorktree
-                              ? `<button type="button" class="ic-node-handle fork" data-drag-kind="fork" data-origin-sha="${escapeHtml(node.commit.oid)}" title="点击或拖出新建分支">＋</button>
-                                 <button type="button" class="ic-node-handle pick" data-drag-kind="commit" data-origin-sha="${escapeHtml(node.commit.oid)}" title="将此提交单独摘取到其他分叉分支 (Cherry-pick)">⇢</button>`
+                              ? `<button type="button" class="ic-node-handle fork" draggable="false" data-drag-kind="fork" data-origin-sha="${escapeHtml(node.commit.oid)}" title="点击或拖出新建分支">＋</button>
+                                 <button type="button" class="ic-node-handle pick" draggable="false" data-drag-kind="commit" data-origin-sha="${escapeHtml(node.commit.oid)}" title="将此提交单独摘取到其他分叉分支 (Cherry-pick)">⇢</button>`
                               : ""
                           }
                         </div>
@@ -1034,23 +1036,9 @@ export class InteractiveGitCanvas {
       }
     };
 
-    // Click commit circle to select (or pick for pair mode / Shift+Click)
-    this.container.querySelectorAll<HTMLButtonElement>(".ic-circle").forEach((btn) => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const oid = btn.dataset.circleOid;
-        if (!oid || oid === "__WORKTREE__") return;
-        this.selectedOid = oid;
-        const node = layout.nodeMap.get(oid);
-        if (node) this.callbacks.onSelectCommit(node.commit);
-        this.container.querySelectorAll<HTMLElement>(".ic-node-anchor").forEach((el) => {
-          el.classList.toggle("is-selected", el.dataset.nodeOid === oid);
-        });
-        if (this.pairMode || e.shiftKey || Boolean(this.pairSource)) {
-          handlePairPick({ kind: "commit", sha: oid });
-        }
-      });
-    });
+    // Prevent native HTML5 drag-and-drop on the canvas viewport
+    const onDragStart = (e: DragEvent) => e.preventDefault();
+    viewport.addEventListener("dragstart", onDragStart);
 
     // Pan empty viewport background on drag
     let panning = false;
@@ -1071,11 +1059,12 @@ export class InteractiveGitCanvas {
       viewport.classList.add("is-panning");
     });
 
-    // Drag & Drop state for stickies, HEAD, fork-handle, and commit-handle
+    // Drag & Drop state for stickies, HEAD, fork-handle, commit circles, and commit-handle
     type DragKind = "branch" | "head" | "fork" | "commit";
     interface DragSession {
       kind: DragKind;
       el: HTMLElement;
+      pointerId: number;
       originSha: string;
       branchName?: string;
       isCurrent?: boolean;
@@ -1091,12 +1080,9 @@ export class InteractiveGitCanvas {
     let drag: DragSession | null = null;
     let lastClientX = 0;
     let lastClientY = 0;
-    let trendX = 0;
-    let trendY = 0;
+    let smoothDx = 0;
+    let smoothDy = 0;
     let autoScrollRaf: number | null = null;
-
-    const EDGE_ZONE_X = 68;
-    const EDGE_ZONE_Y = 52;
 
     const toCanvasCoords = (clientX: number, clientY: number) => {
       const rect = zoomLayer.getBoundingClientRect();
@@ -1122,15 +1108,26 @@ export class InteractiveGitCanvas {
       clearAutoScrollClasses();
     };
 
+    const releaseDragCapture = (session: DragSession) => {
+      try {
+        session.el.releasePointerCapture(session.pointerId);
+      } catch {
+        // Ignore if capture was already released or unsupported
+      }
+    };
+
     const updateDragTargetAndTether = (clientX: number, clientY: number) => {
       if (!drag || !drag.moved) return;
-      const cursorPt = toCanvasCoords(clientX, clientY);
+      const vpRect = viewport.getBoundingClientRect();
+      const clampedX = Math.min(vpRect.right - 2, Math.max(vpRect.left + 2, clientX));
+      const clampedY = Math.min(vpRect.bottom - 2, Math.max(vpRect.top + 2, clientY));
+      const cursorPt = toCanvasCoords(clampedX, clampedY);
       clearDropHighlights();
       drag.hoverTargetOid = undefined;
       drag.hoverTargetBranch = undefined;
 
       // Hit-test sticky targets first (branch-on-branch drop), then commit circles
-      const elUnder = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
+      const elUnder = document.elementFromPoint(clampedX, clampedY) as HTMLElement | null;
       const targetSticky = elUnder?.closest<HTMLElement>(".ic-sticky[data-branch-name]");
       if (targetSticky && targetSticky !== drag.el && targetSticky.dataset.branchName !== drag.branchName) {
         const tBranch = targetSticky.dataset.branchName || "";
@@ -1194,6 +1191,9 @@ export class InteractiveGitCanvas {
       }
 
       const rect = viewport.getBoundingClientRect();
+      const edgeX = Math.min(96, Math.max(56, Math.round(viewport.clientWidth * 0.18)));
+      const edgeY = Math.min(72, Math.max(44, Math.round(viewport.clientHeight * 0.16)));
+
       let vx = 0;
       let vy = 0;
 
@@ -1203,27 +1203,27 @@ export class InteractiveGitCanvas {
       const distTop = lastClientY - rect.top;
 
       if (
-        distRight < EDGE_ZONE_X &&
-        (trendX >= -1 || distRight < 28) &&
-        viewport.scrollLeft + viewport.clientWidth < viewport.scrollWidth
+        distRight <= edgeX &&
+        (smoothDx > -4 || distRight <= 36) &&
+        viewport.scrollLeft + viewport.clientWidth < viewport.scrollWidth - 1
       ) {
-        const intensity = Math.min(1.35, Math.max(0, (EDGE_ZONE_X - Math.max(-20, distRight)) / EDGE_ZONE_X));
-        vx = Math.round(4 + intensity * intensity * 16);
-      } else if (distLeft < EDGE_ZONE_X && (trendX <= 1 || distLeft < 28) && viewport.scrollLeft > 0) {
-        const intensity = Math.min(1.35, Math.max(0, (EDGE_ZONE_X - Math.max(-20, distLeft)) / EDGE_ZONE_X));
-        vx = -Math.round(4 + intensity * intensity * 16);
+        const intensity = Math.min(1.35, Math.max(0, (edgeX - Math.max(-24, distRight)) / edgeX));
+        vx = Math.round(5 + intensity * intensity * 18);
+      } else if (distLeft <= edgeX && (smoothDx < 4 || distLeft <= 36) && viewport.scrollLeft > 1) {
+        const intensity = Math.min(1.35, Math.max(0, (edgeX - Math.max(-24, distLeft)) / edgeX));
+        vx = -Math.round(5 + intensity * intensity * 18);
       }
 
       if (
-        distBottom < EDGE_ZONE_Y &&
-        (trendY >= -1 || distBottom < 24) &&
-        viewport.scrollTop + viewport.clientHeight < viewport.scrollHeight
+        distBottom <= edgeY &&
+        (smoothDy > -4 || distBottom <= 28) &&
+        viewport.scrollTop + viewport.clientHeight < viewport.scrollHeight - 1
       ) {
-        const intensity = Math.min(1.35, Math.max(0, (EDGE_ZONE_Y - Math.max(-20, distBottom)) / EDGE_ZONE_Y));
-        vy = Math.round(4 + intensity * intensity * 14);
-      } else if (distTop < EDGE_ZONE_Y && (trendY <= 1 || distTop < 24) && viewport.scrollTop > 0) {
-        const intensity = Math.min(1.35, Math.max(0, (EDGE_ZONE_Y - Math.max(-20, distTop)) / EDGE_ZONE_Y));
-        vy = -Math.round(4 + intensity * intensity * 14);
+        const intensity = Math.min(1.35, Math.max(0, (edgeY - Math.max(-24, distBottom)) / edgeY));
+        vy = Math.round(5 + intensity * intensity * 18);
+      } else if (distTop <= edgeY && (smoothDy < 4 || distTop <= 28) && viewport.scrollTop > 1) {
+        const intensity = Math.min(1.35, Math.max(0, (edgeY - Math.max(-24, distTop)) / edgeY));
+        vy = -Math.round(5 + intensity * intensity * 18);
       }
 
       viewport.classList.toggle("autoscroll-right", vx > 0);
@@ -1236,13 +1236,13 @@ export class InteractiveGitCanvas {
         const prevTop = viewport.scrollTop;
         viewport.scrollLeft += vx;
         viewport.scrollTop += vy;
-        if (viewport.scrollLeft !== prevLeft || viewport.scrollTop !== prevTop) {
+        if (Math.abs(viewport.scrollLeft - prevLeft) > 0.1 || Math.abs(viewport.scrollTop - prevTop) > 0.1) {
           updateDragTargetAndTether(lastClientX, lastClientY);
         }
       }
 
-      trendX *= 0.85;
-      trendY *= 0.85;
+      smoothDx *= 0.85;
+      smoothDy *= 0.85;
       autoScrollRaf = requestAnimationFrame(autoScrollStep);
     };
 
@@ -1255,7 +1255,14 @@ export class InteractiveGitCanvas {
     this.container.querySelectorAll<HTMLElement>("[data-drag-kind]").forEach((el) => {
       el.addEventListener("pointerdown", (e) => {
         if (e.button !== 0) return;
+        e.preventDefault();
         e.stopPropagation();
+        try {
+          el.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore if pointer capture is unsupported
+        }
+
         const kind = el.dataset.dragKind as DragKind;
         const originSha = el.dataset.originSha || "";
         const originNode = layout.nodeMap.get(originSha);
@@ -1263,12 +1270,13 @@ export class InteractiveGitCanvas {
 
         lastClientX = e.clientX;
         lastClientY = e.clientY;
-        trendX = 0;
-        trendY = 0;
+        smoothDx = 0;
+        smoothDy = 0;
 
         drag = {
           kind,
           el,
+          pointerId: e.pointerId,
           originSha,
           branchName: el.dataset.branchName,
           isCurrent: el.dataset.isCurrent === "true",
@@ -1288,8 +1296,10 @@ export class InteractiveGitCanvas {
         return;
       }
       if (!drag) return;
-      trendX = e.clientX - lastClientX;
-      trendY = e.clientY - lastClientY;
+      const dx = e.clientX - lastClientX;
+      const dy = e.clientY - lastClientY;
+      smoothDx = smoothDx * 0.6 + dx * 0.4;
+      smoothDy = smoothDy * 0.6 + dy * 0.4;
       lastClientX = e.clientX;
       lastClientY = e.clientY;
 
@@ -1305,21 +1315,46 @@ export class InteractiveGitCanvas {
       ensureAutoScrollLoop();
     };
 
-    const onPointerUp = (e: PointerEvent) => {
+    const cleanupDragSession = (): DragSession | null => {
       if (panning) {
         panning = false;
         viewport.classList.remove("is-panning");
       }
       stopAutoScroll();
-      if (!drag) return;
+      if (!drag) return null;
       const session = drag;
       drag = null;
+      releaseDragCapture(session);
       session.el.classList.remove("is-dragging");
       clearDropHighlights();
       ghostTether.setAttribute("hidden", "");
+      return session;
+    };
+
+    const onPointerCancel = (e: Event) => {
+      const pe = e as PointerEvent;
+      if (drag && typeof pe.pointerId === "number" && pe.pointerId !== drag.pointerId) return;
+      cleanupDragSession();
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      const session = cleanupDragSession();
+      if (!session) return;
 
       if (!session.moved) {
-        if (session.kind === "branch" && session.branchName) {
+        if (session.kind === "commit" && session.el.classList.contains("ic-circle")) {
+          const oid = session.el.dataset.circleOid || session.originSha;
+          if (!oid || oid === "__WORKTREE__") return;
+          this.selectedOid = oid;
+          const node = layout.nodeMap.get(oid);
+          if (node) this.callbacks.onSelectCommit(node.commit);
+          this.container.querySelectorAll<HTMLElement>(".ic-node-anchor").forEach((el) => {
+            el.classList.toggle("is-selected", el.dataset.nodeOid === oid);
+          });
+          if (this.pairMode || e.shiftKey || Boolean(this.pairSource)) {
+            handlePairPick({ kind: "commit", sha: oid });
+          }
+        } else if (session.kind === "branch" && session.branchName) {
           if (this.pairMode || e.shiftKey || Boolean(this.pairSource)) {
             handlePairPick({
               kind: "branch",
@@ -1441,25 +1476,24 @@ export class InteractiveGitCanvas {
       }
     };
 
-    const onWindowBlur = () => {
-      stopAutoScroll();
-    };
-
+    viewport.addEventListener("lostpointercapture", onPointerCancel);
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp, { once: false });
-    window.addEventListener("pointercancel", onPointerUp, { once: false });
+    window.addEventListener("pointercancel", onPointerCancel, { once: false });
+    window.addEventListener("lostpointercapture", onPointerCancel, { once: false });
     window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("blur", onWindowBlur);
 
     // Clean up window listeners when canvas is re-rendered
     const observer = new MutationObserver(() => {
       if (!viewport.isConnected) {
-        stopAutoScroll();
+        cleanupDragSession();
+        viewport.removeEventListener("dragstart", onDragStart);
+        viewport.removeEventListener("lostpointercapture", onPointerCancel);
         window.removeEventListener("pointermove", onPointerMove);
         window.removeEventListener("pointerup", onPointerUp);
-        window.removeEventListener("pointercancel", onPointerUp);
+        window.removeEventListener("pointercancel", onPointerCancel);
+        window.removeEventListener("lostpointercapture", onPointerCancel);
         window.removeEventListener("keydown", onKeyDown);
-        window.removeEventListener("blur", onWindowBlur);
         observer.disconnect();
       }
     });
