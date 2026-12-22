@@ -1111,6 +1111,26 @@ async function openCommitModal(): Promise<void> {
       });
       const snapshot = res.data;
       const files = snapshot.files || [];
+      // Keep top-bar commit/stash/push indicators synced with the fresh status_files snapshot
+      if (localState?.isGitRepo) {
+        const wt = localState.workingTree || { staged: 0, modified: 0, untracked: 0, total: 0, stashCount: 0 };
+        wt.total = files.length;
+        localState.workingTree = wt;
+        btnGitCommit.textContent = files.length > 0 ? `提交 (${files.length})` : "提交";
+        btnGitCommit.classList.toggle("wb-btn-commit-dirty", files.length > 0);
+        btnStashPush.hidden = files.length === 0;
+        btnGitPull.textContent = snapshot.behind > 0 ? `Pull ↓${snapshot.behind}` : "Pull";
+        if (snapshot.ahead > 0) {
+          btnGitPush.textContent = `Push ↑${snapshot.ahead}`;
+          btnGitPush.classList.add("wb-btn-push-ready");
+        } else if (!snapshot.upstream && (snapshot.remotes || []).length > 0 && localState.headSha) {
+          btnGitPush.textContent = "Push (首次)";
+          btnGitPush.classList.add("wb-btn-push-ready");
+        } else {
+          btnGitPush.textContent = "Push";
+          btnGitPush.classList.remove("wb-btn-push-ready");
+        }
+      }
       const selected = new Set<number>(files.map((_, idx) => idx));
       const canPushAfter = !snapshot.detachedHead && (snapshot.remotes || []).length > 0;
 
@@ -1966,5 +1986,36 @@ async function boot(): Promise<void> {
     }
   }, 180);
 }
+
+let lastAutoRefreshAt = 0;
+function quietRefreshLocalMetadata(): void {
+  if (activeMode !== "local" || !localState?.isGitRepo || !localState?.resolvedPath) return;
+  const now = Date.now();
+  if (now - lastAutoRefreshAt < 2500) return;
+  lastAutoRefreshAt = now;
+  const prevHead = localState.headSha;
+  const prevTotal = localState.workingTree?.total ?? 0;
+  const prevBranch = localState.currentBranch;
+  void transport
+    .invoke("app_select_local_repo", { path: localState.resolvedPath })
+    .then((res) => {
+      if (res.recentPaths) populateRecentPaths(res.recentPaths);
+      if (res.local && activeMode === "local") {
+        const headChanged = res.local.headSha !== prevHead || res.local.currentBranch !== prevBranch;
+        const dirtyChanged = (res.local.workingTree?.total ?? 0) !== prevTotal;
+        if (headChanged || dirtyChanged) {
+          renderLocalState(res.local, headChanged);
+        }
+      }
+    })
+    .catch(() => {
+      // ignore background refresh failures
+    });
+}
+
+window.addEventListener("focus", quietRefreshLocalMetadata);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) quietRefreshLocalMetadata();
+});
 
 void boot();
