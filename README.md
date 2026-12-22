@@ -1,61 +1,96 @@
-# Git Tree Vision (Antigravity MCP App)
+# Git Tree Vision
 
-面向 **Google Antigravity** 的交互式侧边栏 Git 分支泳道树与远程 GitHub 提交/Diff 插件（MCP App），支持在侧边栏直接完成高频 Git 操作。
+**English** | [简体中文](./README.zh-CN.md)
 
-## 核心特性
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Node.js 22+](https://img.shields.io/badge/Node.js-22%2B-339933.svg)](https://nodejs.org/)
+[![MCP App](https://img.shields.io/badge/MCP-App-000000.svg)](https://modelcontextprotocol.io/)
 
-- **双入口挂载**：支持 Antigravity 右侧辅助面板（`aux_pane` `+` 菜单 → `Git Graph`）与左侧边栏 **Plugins** 全屏视图（`global` → `Git Graph`），也可由对话 Agent 直接调用 `open_git_graph` 唤起。
-- **任意本地路径切换**：支持路径输入框回车直达、内置本地磁盘/目录浏览器（自动标注 `GIT` 仓库）、最近打开仓库记忆，以及未初始化目录一键 `git init`。
-- **分支与常用 Git 操作**：
-  - 横向弹簧分支胶囊一键检出（`git checkout`）
-  - 远程分支一键创建本地跟踪检出（`git checkout --track`）
-  - 基于当前或指定 Commit 新建分支（`git checkout -b`）、删除分支
-  - Fetch（`--all --prune`）、Pull（`--ff-only`）、Stash 暂存与恢复
-  - 选中提交一键查看详尽 Diff、附加到对话上下文或让 AI 分析解读
-- **远程 GitHub 融合视图**：
-  - **泳道分支树**：查看远程仓库提交历史 DAG
-  - **提交卡片流**：查看分页 Commit、作者头像、Verified 状态与分支筛选
-  - **版本对比与 Diff**：支持单提交或 `Base...Head` 对比与带行号 Hunk Diff，可选配置 GitHub PAT（将限额从 60 次/小时提升至 5000 次/小时）
-- **纯黑 / 纯白双主题 & 弹簧力反馈**：严格适配 `#000000` 纯黑与 `#ffffff` 纯白主题，内置胡克定律欠阻尼弹簧动效与低频触感反馈（可随时一键静音）。
+Interactive Git branch graph, drag-and-drop Merge/Rebase preview canvas, Commit/Push modal, and GitHub commit/diff viewer packaged as a Google Antigravity MCP App.
 
-## 安装到 Antigravity
+![Interactive Git canvas drag-and-drop Merge and Rebase preview](./assets/demo-canvas.gif)
 
-仓库内置已构建好的 `dist/server.mjs` 与 `dist/app.html`，无需编译即可直接安装：
+## What it does
 
-1. 将本仓库克隆或复制到 Antigravity 全局插件目录：
+- **Interactive Git canvas (`交互画布`)**
+  - Left-to-right DAG layout of recent commits, local branches, remote tracking pointers, and uncommitted worktree state.
+  - Drag a branch sticky note, `HEAD`, or commit node onto another target to preview Merge, Rebase, Cherry-pick, or branch-pointer moves before running Git.
+  - Adaptive 4-edge auto-scrolling while dragging near or past the viewport border.
+  - `Shift+Click` (or the `双选操作` toolbar toggle) pairs two branches or commits across wide graphs without dragging.
+  - Persistent undo stack (`撤销`) for canvas branch operations and an in-progress conflict bar for `--abort` / `--continue` / AI-assisted conflict resolution.
+- **Commit, Push, and terminal launch**
+  - Commit modal lists modified, added, deleted, renamed, and untracked files (including non-ASCII paths via `git status --porcelain=v1 -z -uall`) with selective staging, Summary + Description fields, and `Ctrl+Enter` submit.
+  - Push button shows ahead count (`Push ↑N`) or first-push state (`Push (首次)`), runs `git push -u` when no upstream exists, warns on uncommitted changes, and retries HTTPS GitHub auth failures once using an ephemeral header from your saved token without writing to `.git/config`.
+  - Clicking `>_ 终端` opens a native terminal window at the active working directory (`wt.exe` / `powershell.exe` on Windows, `Terminal` on macOS, common terminal emulators on Linux).
+
+![Visual Commit and Push modal workflow](./assets/demo-commit-push.gif)
+
+- **History graph, themes, and remote GitHub views**
+  - `<web-git-graph>` commit swimlane table with branch filter, commit details drawer, and context menus for checkout, branch creation/deletion, Rich Diff, and attaching commit context to chat.
+  - Switch between pure black (`#000000`) and pure white (`#ffffff`) themes, with optional under-damped spring press feedback and click sound (`力反馈` / `静音`).
+  - Remote GitHub tab combines a swimlane graph, paginated commit feed, and line-numbered Hunk Diff viewer (`Base...Head` or single commit).
+
+![History graph, pure black and white theme toggle, and Rich Diff](./assets/demo-themes.gif)
+
+## Architecture
+
+The core engine has zero dependency on MCP or IDE APIs:
+
+```text
+src/core/git-actions.ts   Platform-agnostic GitWorkbenchEngine (JSON in, JSON out)
+src/server.ts             Thin Antigravity MCP adapter (7 registered tools)
+src/ui/transport.ts       Host Transport interface (MCP App, VS Code Webview, HTTP RPC)
+src/ui/app.ts             Workbench shell, branch controls, Commit/Push/Browse modals
+src/ui/canvas.ts          Interactive DAG canvas, edge auto-scroll, preview modals
+```
+
+`src/ui/app.ts` and `src/ui/canvas.ts` call `transport.invoke(...)` instead of importing `@modelcontextprotocol/ext-apps` directly, so the same frontend bundle (`dist/app.html`) runs inside MCP Apps, a VS Code Webview, or a standalone local HTTP server.
+
+## Limits
+
+- Git operations run non-interactively (`GIT_TERMINAL_PROMPT=0`). If SSH keys or Git Credential Manager are not already set up, configure a GitHub token inside the remote tab or use `>_ 终端` to sign in manually.
+- Force push is omitted; non-fast-forward rejections prompt you to pull first.
+- GitHub API calls without a token are limited to 60 requests/hour (private repositories and higher limits up to 5,000 requests/hour require a PAT stored in local plugin data, outside the repository).
+- On Windows, Antigravity's plugin scanner skips NTFS directory junctions (`mklink /J`). Use a real directory copy instead.
+
+## Install into Antigravity
+
+> **AI-assisted install:** open a new Antigravity chat and send:
+> ```text
+> Please install Git Tree Vision by following https://github.com/elninawitch-boop/Git-tree-vision/blob/main/docs/install.md
+> ```
+> See [docs/install.md](./docs/install.md) for full instructions, updating, uninstalling, and troubleshooting.
+
+Prebuilt `dist/server.mjs` and `dist/app.html` are included in the repository.
+
+1. Copy or clone this repository into the Antigravity plugins directory:
    - **Windows**: `%USERPROFILE%\.gemini\config\plugins\git-graph`
    - **macOS / Linux**: `~/.gemini/config/plugins/git-graph`
-2. 开发者联调模式（推荐，改完构建即同步）：
+2. After pulling updates or rebuilding on Windows, copy `dist\` into the real plugin directory:
    ```powershell
-   # Windows (在插件目录未存在时创建目录联接)
-   cmd /c mklink /J "$env:USERPROFILE\.gemini\config\plugins\git-graph" "E:\Git-tree-vision"
+   Copy-Item "E:\Git-tree-vision\dist\*" "$env:USERPROFILE\.gemini\config\plugins\git-graph\dist\" -Force
    ```
-3. 在 Antigravity 右侧面板点击 `+` → `Git Graph`，或从左侧 **Plugins** 打开即可使用。
+3. Open **Git Graph** from the right auxiliary pane (`+` menu) or the left **Plugins** sidebar, or ask the agent to call `open_git_graph`.
 
-## 本地开发与构建
+## Local development
 
-需要 **Node.js 22+** 与 **Git**：
+Requires **Node.js 22+** and **Git**:
 
 ```bash
 npm install
+npx tsc --noEmit
 npm run build
 npm run verify
 ```
 
-## Credits & Acknowledgements
+`npm run build` outputs self-contained `dist/app.html` (Vite singlefile) and `dist/server.mjs` (esbuild, Node 22 ESM). `npm run verify` runs `scripts/verify-mcp.mjs` against a temporary Git repository over stdio.
 
-本项目面向 Google Antigravity MCP Apps 生态整合开发，核心能力基于以下开源项目扩展而来（完整许可文本见 [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md)）：
+## Credits
 
-- **[GIS-Info/web-git-graph](https://github.com/GIS-Info/web-git-graph)** (MIT License, Copyright © 2026 kian-zh)  
-  提供 `<web-git-graph>` 提交历史泳道图 Web Component、`LocalGitBackend` 与 `GitHubGitGraphProvider`。
-- **[apigene/mcp-apps](https://github.com/apigene/mcp-apps)** (MIT License, Copyright © 2024 Apigene)  
-  参考并适配了 `github-list-commits` 提交卡片流与 `github-commit-diff` Hunk Diff 对比视图结构。
+Built on two MIT-licensed open-source projects (full license texts in [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md)):
 
-### 本项目的扩展与改造
-- 封装为 Antigravity 原生插件与 MCP Apps 服务端（支持 `aux_pane` 与 `global` 入口及 `updateModelContext` / `sendMessage` 联动）
-- 新增任意本地路径切换、磁盘目录浏览器与最近仓库记忆
-- 新增本地分支检出、远程跟踪检出、新建/删除分支、Fetch / Pull / Stash 等写操作
-- 新增纯黑（`#000000`）/纯白（`#ffffff`）高对比双主题、窄边栏自适应布局与胡克定律弹簧力反馈系统
+- **[GIS-Info/web-git-graph](https://github.com/GIS-Info/web-git-graph)** (Copyright © 2026 kian-zh) — `<web-git-graph>` Web Component, `LocalGitBackend`, and `GitHubGitGraphProvider`.
+- **[apigene/mcp-apps](https://github.com/apigene/mcp-apps)** (Copyright © 2024 Apigene) — Commit feed and Hunk Diff UI structure adapted from `github-list-commits` and `github-commit-diff`.
 
 ## License
 

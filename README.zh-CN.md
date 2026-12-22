@@ -1,0 +1,97 @@
+# Git Tree Vision
+
+[English](./README.md) | **简体中文**
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Node.js 22+](https://img.shields.io/badge/Node.js-22%2B-339933.svg)](https://nodejs.org/)
+[![MCP App](https://img.shields.io/badge/MCP-App-000000.svg)](https://modelcontextprotocol.io/)
+
+面向 Google Antigravity 的交互式 Git 分支泳道树、拖拽式 Merge/Rebase 预演画布、Commit/Push 弹窗与 GitHub Diff 浏览器（MCP App）。
+
+![交互画布拖拽 Merge 与 Rebase 预演演示](./assets/demo-canvas.gif)
+
+## 功能
+
+- **交互画布（`交互画布`）**
+  - 按时间从左到右排列最近提交、本地分支便利贴、远程跟踪指针与未提交工作区节点。
+  - 将分支便利贴、`HEAD` 或提交圆点拖到目标上，先在弹窗里看 Merge、Rebase、Cherry-pick 或移动指针的示意图，确认后再执行 Git 命令。
+  - 拖拽贴近或越过画布四边时自动平滑滚屏，实时更新虚线连线与磁吸高亮。
+  - 支持 `Shift+点击` 或工具栏「`双选操作`」跨屏配对两个分支/提交，不用长距离拖拽。
+  - 提供画布操作撤销栈（`撤销`）与冲突状态条（`--abort` / `--continue` / 唤起 AI 协助解冲突）。
+- **可视化 Commit、Push 与直开终端**
+  - 提交弹窗通过 `git status --porcelain=v1 -z -uall` 列出修改、新增、删除、重命名与未跟踪文件（支持中文文件名），支持勾选部分提交、填写 Summary/Description、`Ctrl+Enter` 提交。
+  - `Push` 按钮提示领先提交数（`Push ↑N`）或首次推送（`Push (首次)`）；无上游分支时自动带 `-u`；工作区有未提交改动时给出提醒；HTTPS GitHub 推送遇认证失败时可临时用已保存 Token 注入请求头重试（不写入 `.git/config`）。
+  - 点击「`>_ 终端`」直接唤起系统终端并定位到当前工作区（Windows 优先 `wt.exe` 启动 PowerShell，macOS 启动 Terminal，Linux 自动匹配常见终端）。
+
+![可视化 Commit 与 Push 流程演示](./assets/demo-commit-push.gif)
+
+- **历史列表、双主题与远程 GitHub**
+  - `<web-git-graph>` 泳道提交表支持分支筛选、提交详情、右键菜单（检出、新建/删除分支、Rich Diff、附加提交上下文给对话）。
+  - 纯黑（`#000000`）与纯白（`#ffffff`）双主题一键切换，自带欠阻尼弹簧按压动效与低频触感反馈（`力反馈` / `静音`）。
+  - 远程 GitHub 视图整合泳道分支树、分页提交卡片流与带行号 Hunk Diff（单提交或 `Base...Head` 对比）。
+
+![历史列表、纯黑纯白主题切换与 Rich Diff 演示](./assets/demo-themes.gif)
+
+## 架构
+
+核心引擎与宿主平台完全解耦，不依赖任何 MCP 或 IDE API：
+
+```text
+src/core/git-actions.ts   平台无关的 GitWorkbenchEngine（输入 JSON，输出 JSON）
+src/server.ts             超薄 Antigravity MCP 适配层（注册 7 个工具）
+src/ui/transport.ts       前端 Transport 抽象层（MCP App / VS Code Webview / HTTP RPC）
+src/ui/app.ts             工作台壳、分支控制、Commit / Push / 目录浏览弹窗
+src/ui/canvas.ts          交互画布、四向靠边自动滚屏、动画预演弹窗
+```
+
+`src/ui/app.ts` 与 `src/ui/canvas.ts` 仅通过 `transport.invoke(...)` 通信，不直接导入 `@modelcontextprotocol/ext-apps`，同一份 `dist/app.html` 可直接挂载到 MCP App、VS Code Webview 或独立 HTTP 服务。
+
+## 限制与已知边界
+
+- 后端 Git 命令默认非交互执行（`GIT_TERMINAL_PROMPT=0`）。若系统尚未配置 SSH Key 或 Git Credential Manager，请在远程页配置 GitHub Token，或点「`>_ 终端`」手动登录一次。
+- 默认不提供 `force push`；遇到 `non-fast-forward` 拒绝时提示先 Pull。
+- 未配置 GitHub Token 时 API 限额为 60 次/小时；配置 PAT 后提升至 5000 次/小时并可浏览私有仓库（Token 保存在本机插件数据目录，不进仓库）。
+- 在 Windows 上，Antigravity 插件扫描器会跳过 NTFS 目录联接（`mklink /J`），请使用真实目录复制。
+
+## 安装到 Antigravity
+
+> **想让 AI 代装？** 在 Antigravity 新开一个对话，发送：
+> ```text
+> 请按 https://github.com/elninawitch-boop/Git-tree-vision/blob/main/docs/install.md 帮我安装 Git Tree Vision。
+> ```
+> 完整安装、更新、卸载与排查步骤见 [docs/install.md](./docs/install.md#中文)。
+
+仓库已包含构建产物 `dist/server.mjs` 与 `dist/app.html`，可直接安装：
+
+1. 将本仓库克隆或复制到全局插件目录：
+   - **Windows**：`%USERPROFILE%\.gemini\config\plugins\git-graph`
+   - **macOS / Linux**：`~/.gemini/config/plugins/git-graph`
+2. Windows 上修改并重新构建后，同步 `dist\` 到插件目录：
+   ```powershell
+   Copy-Item "E:\Git-tree-vision\dist\*" "$env:USERPROFILE\.gemini\config\plugins\git-graph\dist\" -Force
+   ```
+3. 从 Antigravity 右侧辅助面板（`+` → `Git Graph`）或左侧 **Plugins** 菜单打开，也可在对话中调用 `open_git_graph`。
+
+## 本地开发与校验
+
+需要 **Node.js 22+** 与 **Git**：
+
+```bash
+npm install
+npx tsc --noEmit
+npm run build
+npm run verify
+```
+
+`npm run build` 生成单文件 `dist/app.html`（Vite singlefile）与 `dist/server.mjs`（esbuild，Node 22 ESM）；`npm run verify` 会通过 stdio 启动服务端并在临时 Git 仓库上跑完整校验。
+
+## 致谢
+
+本项目基于以下两个 MIT 开源项目扩展而来（完整许可文本见 [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md)）：
+
+- **[GIS-Info/web-git-graph](https://github.com/GIS-Info/web-git-graph)**（Copyright © 2026 kian-zh）— 提供 `<web-git-graph>` 泳道图组件、`LocalGitBackend` 与 `GitHubGitGraphProvider`。
+- **[apigene/mcp-apps](https://github.com/apigene/mcp-apps)**（Copyright © 2024 Apigene）— 提交卡片流与 Hunk Diff 视图结构参考自 `github-list-commits` 与 `github-commit-diff`。
+
+## License
+
+[MIT License](./LICENSE)
