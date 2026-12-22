@@ -71,8 +71,7 @@ export const GIT_ACTION_NAMES = [
   "init",
   "commit",
   "push",
-  "open_terminal",
-  "run_terminal_command"
+  "open_terminal"
 ] as const;
 
 export type GitActionName = (typeof GIT_ACTION_NAMES)[number];
@@ -102,12 +101,22 @@ export interface CanvasUndoEntry {
   createdAt: number;
 }
 
+export type GithubTokenSource =
+  | "explicit"
+  | "session"
+  | "env"
+  | "secrets"
+  | "gh"
+  | "credential-helper"
+  | "none";
+
 export interface WorkbenchState {
   activeMode: "local" | "remote";
   activePath?: string;
   recentPaths: string[];
   activeRemote: string;
   recentRemotes: string[];
+  /** In-memory session token only. Never serialized into state.json. */
   githubToken?: string;
   repoIdMap: Record<string, string>;
   canvasUndoMap: Record<string, CanvasUndoEntry[]>;
@@ -246,7 +255,6 @@ export interface GitActionArgs {
   stageAll?: boolean;
   remote?: string;
   setUpstream?: boolean;
-  command?: string;
 }
 
 export interface GitActionPayload {
@@ -255,14 +263,6 @@ export interface GitActionPayload {
   inProgress?: InProgressGitOp;
   message: string;
   commitSha?: string;
-  terminal?: {
-    command: string;
-    cwd: string;
-    code: number;
-    stdout: string;
-    stderr: string;
-    durationMs: number;
-  };
   local: RepoInspection;
   recentPaths: string[];
   [key: string]: unknown;
@@ -287,6 +287,8 @@ export interface RemoteGitHubOpArgs {
   page?: number;
   perPage?: number;
   token?: string;
+  /** Only for op "save_token": explicitly opt in to persisting the token to secrets.json. */
+  persist?: boolean;
 }
 
 export interface RemoteGitHubResult {
@@ -369,6 +371,80 @@ export async function runGit(
   }
 }
 
+/** Run a short-lived helper binary (e.g. `gh`) without ever blocking on user input. */
+async function runHelper(
+  cmd: string,
+  args: string[],
+  timeoutMs = 4_000
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  try {
+    const res = await execFileAsync(cmd, args, {
+      encoding: "utf8",
+      timeout: timeoutMs,
+      windowsHide: true,
+      maxBuffer: 256 * 1024,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" }
+    });
+    return { code: 0, stdout: res.stdout, stderr: res.stderr };
+  } catch (err: any) {
+    return {
+      code: typeof err?.code === "number" ? err.code : 1,
+      stdout: typeof err?.stdout === "string" ? err.stdout : "",
+      stderr: typeof err?.stderr === "string" ? err.stderr : err?.message ?? ""
+    };
+  }
+}
+
+/**
+ * Read a stored https://github.com credential from the user's Git credential helper
+ * (Git Credential Manager, macOS Keychain, libsecret, `store`, ...) without prompting.
+ * Resolves to undefined when nothing is stored or the helper is unavailable.
+ */
+function readGitCredentialHelperToken(): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value?: string) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn("git", ["-c", "credential.interactive=never", "credential", "fill"], {
+        cwd: os.homedir(),
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" },
+        windowsHide: true,
+        stdio: ["pipe", "pipe", "pipe"]
+      });
+    } catch {
+      return finish();
+    }
+    let stdout = "";
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        // ignore
+      }
+      finish();
+    }, 5_000);
+    child.stdout?.on("data", (chunk) => {
+      stdout += String(chunk);
+    });
+    child.on("error", () => {
+      clearTimeout(timer);
+      finish();
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (code !== 0) return finish();
+      const match = /^password=(.+)$/m.exec(stdout);
+      finish(match && match[1].trim() ? match[1].trim() : undefined);
+    });
+    child.stdin?.end("protocol=https\nhost=github.com\n\n");
+  });
+}
+
 /**
  * Platform-agnostic Git & GitHub Workbench Core Engine.
  * Accepts repository paths and action parameters, and returns pure JSON payloads
@@ -377,9 +453,12 @@ export async function runGit(
 export class GitWorkbenchEngine {
   readonly dataDir: string;
   readonly stateFile: string;
+  readonly secretsFile: string;
   private state: WorkbenchState;
   private readonly localBackend: LocalGitBackend;
   private readonly githubProviders = new Map<string, GitHubGitGraphProvider>();
+  private externalTokenCache?: { token?: string; source: GithubTokenSource; at: number };
+  private lastSavedStateJson?: string;
 
   constructor(options?: string | { dataDir?: string }) {
     configureGitProcessEnv();
@@ -391,7 +470,13 @@ export class GitWorkbenchEngine {
           : parseDataDir();
     this.dataDir = resolvedDir;
     this.stateFile = path.join(this.dataDir, "state.json");
+    this.secretsFile = path.join(this.dataDir, "secrets.json");
     this.state = this.loadState();
+    // One-time cleanup: a legacy plaintext token found in state.json is kept in memory for this
+    // session only, and scrubbed from disk right away (state.json is rewritten without it).
+    if (this.state.githubToken && !fs.existsSync(this.secretsFile)) {
+      this.saveState(true);
+    }
     this.localBackend = new LocalGitBackend({
       maxPageSize: 200,
       maxDiffBytes: 400_000,
@@ -417,7 +502,10 @@ export class GitWorkbenchEngine {
             Array.isArray(raw.recentRemotes) && raw.recentRemotes.length > 0
               ? raw.recentRemotes.filter((x: unknown) => typeof x === "string")
               : [...DEFAULT_REMOTES],
-          githubToken: typeof raw.githubToken === "string" ? raw.githubToken : undefined,
+          // Legacy only: a token left in state.json is loaded as a session token and scrubbed below.
+          // Opt-in persisted tokens live in secrets.json and are read lazily by resolveToken().
+          githubToken:
+            typeof raw.githubToken === "string" && raw.githubToken.trim() ? raw.githubToken.trim() : undefined,
           repoIdMap: raw.repoIdMap && typeof raw.repoIdMap === "object" ? raw.repoIdMap : {},
           canvasUndoMap: raw.canvasUndoMap && typeof raw.canvasUndoMap === "object" ? raw.canvasUndoMap : {}
         };
@@ -436,34 +524,125 @@ export class GitWorkbenchEngine {
     };
   }
 
-  private saveState(): void {
+  /**
+   * Write a JSON file that may contain user paths / secrets.
+   * - atomic: write to a temp file in the same directory, then rename
+   * - private: 0o600 on POSIX; on Windows the file lives under the user profile ACL
+   */
+  private writePrivateJson(file: string, value: unknown): void {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(value, null, 2), { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmp, file);
+    if (process.platform !== "win32") {
+      try {
+        fs.chmodSync(file, 0o600);
+      } catch {
+        // best effort
+      }
+    }
+  }
+
+  private readStoredToken(): string | undefined {
     try {
-      fs.mkdirSync(this.dataDir, { recursive: true });
-      fs.writeFileSync(this.stateFile, JSON.stringify(this.state, null, 2), "utf8");
+      if (!fs.existsSync(this.secretsFile)) return undefined;
+      const raw = JSON.parse(fs.readFileSync(this.secretsFile, "utf8"));
+      const token = typeof raw.githubToken === "string" ? raw.githubToken.trim() : "";
+      return token || undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private writeSecrets(token: string | undefined): void {
+    try {
+      if (token) {
+        this.writePrivateJson(this.secretsFile, { githubToken: token });
+      } else {
+        fs.rmSync(this.secretsFile, { force: true });
+      }
+    } catch {
+      // ignore write failures
+    }
+  }
+
+  private saveState(force = false): void {
+    try {
+      // Never persist the token into state.json; it lives only in secrets.json.
+      const { githubToken: _secret, ...persisted } = this.state;
+      const serialized = JSON.stringify(persisted, null, 2);
+      if (!force && serialized === this.lastSavedStateJson) return;
+      this.writePrivateJson(this.stateFile, persisted);
+      this.lastSavedStateJson = serialized;
     } catch {
       // ignore write failures
     }
   }
 
   getStateSnapshot(): WorkbenchState {
-    return JSON.parse(JSON.stringify(this.state)) as WorkbenchState;
+    const snapshot = JSON.parse(JSON.stringify(this.state)) as WorkbenchState;
+    delete snapshot.githubToken;
+    return snapshot;
   }
 
-  private getEffectiveToken(explicit?: string): string | undefined {
-    const tok = explicit?.trim() || this.state.githubToken?.trim() || process.env.GITHUB_TOKEN?.trim();
-    return tok || undefined;
+  /**
+   * Resolve the GitHub token in priority order:
+   *   explicit arg → session token (in memory) → GITHUB_TOKEN env → secrets.json (opt-in) →
+   *   `gh auth token` → Git credential helper (GCM / Keychain / libsecret)
+   * The token itself is never logged or returned to the UI; callers only see booleans/source.
+   */
+  private async resolveToken(explicit?: string): Promise<{ token?: string; source: GithubTokenSource }> {
+    const direct = explicit?.trim();
+    if (direct) return { token: direct, source: "explicit" };
+    const session = this.state.githubToken?.trim();
+    if (session) return { token: session, source: "session" };
+    const env = process.env.GITHUB_TOKEN?.trim();
+    if (env) return { token: env, source: "env" };
+    const stored = this.readStoredToken();
+    if (stored) return { token: stored, source: "secrets" };
+    return this.resolveExternalToken();
+  }
+
+  private async resolveExternalToken(): Promise<{ token?: string; source: GithubTokenSource }> {
+    const now = Date.now();
+    if (this.externalTokenCache && now - this.externalTokenCache.at < 60_000) {
+      return { token: this.externalTokenCache.token, source: this.externalTokenCache.source };
+    }
+    let resolved: { token?: string; source: GithubTokenSource } = { source: "none" };
+
+    // 1) GitHub CLI — reuses an existing `gh auth login` session; nothing is stored by this plugin.
+    const gh = await runHelper("gh", ["auth", "token"]);
+    if (gh.code === 0 && gh.stdout.trim()) {
+      resolved = { token: gh.stdout.trim(), source: "gh" };
+    } else {
+      // 2) Git credential helper — reuses the credential `git push` already uses.
+      const helperToken = await readGitCredentialHelperToken();
+      if (helperToken) resolved = { token: helperToken, source: "credential-helper" };
+    }
+    this.externalTokenCache = { ...resolved, at: now };
+    return resolved;
+  }
+
+  /** Cheap synchronous check for status payloads (never spawns helper processes). */
+  private hasConfiguredToken(): boolean {
+    return Boolean(
+      this.state.githubToken?.trim() ||
+        process.env.GITHUB_TOKEN?.trim() ||
+        this.readStoredToken() ||
+        this.externalTokenCache?.token
+    );
   }
 
   private getGitHubProvider(repoInput: string, resetCache = false): GitHubGitGraphProvider {
     const slug = normalizeGitHubSlug(repoInput);
-    const token = this.getEffectiveToken();
-    const key = `${slug}::${token ?? ""}`;
+    // Cache by slug only — never keep the token in a Map key.
+    const key = slug;
     if (resetCache) this.githubProviders.delete(key);
     let provider = this.githubProviders.get(key);
     if (!provider) {
       provider = new GitHubGitGraphProvider({
         repository: slug,
-        token: () => this.getEffectiveToken(),
+        token: () => this.resolveToken().then((resolved) => resolved.token),
         pageSize: 80
       });
       this.githubProviders.set(key, provider);
@@ -475,14 +654,23 @@ export class GitWorkbenchEngine {
   }
 
   private async fetchGitHubApi<T>(endpoint: string, token?: string): Promise<T> {
-    const effective = this.getEffectiveToken(token);
-    const res = await fetch(`https://api.github.com${endpoint}`, {
-      headers: {
-        Accept: "application/vnd.github+json",
-        "User-Agent": "Git-Tree-Vision-Workbench/1.0",
-        ...(effective ? { Authorization: `Bearer ${effective}` } : {})
+    const effective = (await this.resolveToken(token)).token;
+    let res: Response;
+    try {
+      res = await fetch(`https://api.github.com${endpoint}`, {
+        headers: {
+          Accept: "application/vnd.github+json",
+          "User-Agent": "Git-Tree-Vision-Workbench/1.0",
+          ...(effective ? { Authorization: `Bearer ${effective}` } : {})
+        },
+        signal: AbortSignal.timeout(15_000)
+      });
+    } catch (err: any) {
+      if (err?.name === "TimeoutError" || err?.name === "AbortError") {
+        throw new Error("GitHub API 请求超时（15 秒），请检查网络连接后重试。");
       }
-    });
+      throw err;
+    }
     if (!res.ok) {
       if ((res.status === 403 || res.status === 429) && res.headers.get("x-ratelimit-remaining") === "0") {
         throw new Error(
@@ -780,7 +968,7 @@ export class GitWorkbenchEngine {
       recentPaths: this.state.recentPaths,
       activeRemote: this.state.activeRemote,
       recentRemotes: this.state.recentRemotes,
-      hasGithubToken: Boolean(this.getEffectiveToken()),
+      hasGithubToken: this.hasConfiguredToken(),
       initialRemoteSubView: overrides?.remoteSubView || "graph",
       initialRef: overrides?.ref,
       initialBase: overrides?.base,
@@ -895,41 +1083,49 @@ export class GitWorkbenchEngine {
       });
     }
 
-    const files: any[] = [];
     const rawLines = nameStatusRes.stdout.split("\n").filter(Boolean).slice(0, 60);
-    for (const line of rawLines) {
-      const parts = line.split("\t");
-      const code = parts[0] || "M";
-      const isRename = code.startsWith("R");
-      const prevName = isRename ? parts[1] : undefined;
-      const filename = isRename ? parts[2] : parts[1];
-      if (!filename) continue;
-      const patchRes = await runGit(
-        repoPath,
-        ["diff", "--no-ext-diff", "--no-color", "--unified=3", ...diffRange, "--", filename],
-        { allowFailure: true }
-      );
-      const rawPatch = patchRes.stdout || "";
-      const hunkIdx = rawPatch.indexOf("\n@@");
-      const cleanPatch = hunkIdx >= 0 ? rawPatch.slice(hunkIdx + 1) : rawPatch.startsWith("@@") ? rawPatch : "";
-      const st = statsMap.get(filename) || { additions: 0, deletions: 0 };
-      const status = code.startsWith("A")
-        ? "added"
-        : code.startsWith("D")
-          ? "removed"
-          : isRename
-            ? "renamed"
-            : "modified";
-      files.push({
-        filename,
-        ...(prevName ? { previous_filename: prevName } : {}),
-        status,
-        additions: st.additions,
-        deletions: st.deletions,
-        changes: st.additions + st.deletions,
-        patch: cleanPatch.slice(0, 40_000)
-      });
-    }
+    const results: Array<any | undefined> = new Array(rawLines.length);
+    const concurrency = Math.min(4, rawLines.length);
+    let nextIdx = 0;
+    const worker = async () => {
+      while (nextIdx < rawLines.length) {
+        const index = nextIdx++;
+        const line = rawLines[index];
+        const parts = line.split("\t");
+        const code = parts[0] || "M";
+        const isRename = code.startsWith("R");
+        const prevName = isRename ? parts[1] : undefined;
+        const filename = isRename ? parts[2] : parts[1];
+        if (!filename) continue;
+        const patchRes = await runGit(
+          repoPath,
+          ["diff", "--no-ext-diff", "--no-color", "--unified=3", ...diffRange, "--", filename],
+          { allowFailure: true }
+        );
+        const rawPatch = patchRes.stdout || "";
+        const hunkIdx = rawPatch.indexOf("\n@@");
+        const cleanPatch = hunkIdx >= 0 ? rawPatch.slice(hunkIdx + 1) : rawPatch.startsWith("@@") ? rawPatch : "";
+        const st = statsMap.get(filename) || { additions: 0, deletions: 0 };
+        const status = code.startsWith("A")
+          ? "added"
+          : code.startsWith("D")
+            ? "removed"
+            : isRename
+              ? "renamed"
+              : "modified";
+        results[index] = {
+          filename,
+          ...(prevName ? { previous_filename: prevName } : {}),
+          status,
+          additions: st.additions,
+          deletions: st.deletions,
+          changes: st.additions + st.deletions,
+          patch: cleanPatch.slice(0, 40_000)
+        };
+      }
+    };
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    const files = results.filter(Boolean);
 
     return {
       source: "local",
@@ -1097,14 +1293,18 @@ export class GitWorkbenchEngine {
       ahead: activeBranch?.ahead ?? 0,
       behind: activeBranch?.behind ?? 0,
       remotes: inspection.remotes ?? [],
-      hasGithubToken: Boolean(this.getEffectiveToken()),
+      hasGithubToken: this.hasConfiguredToken(),
       files
     };
   }
 
   async localGraphOp(args: LocalGraphOpArgs): Promise<{ data: unknown }> {
     if (!this.state.repoIdMap[args.repositoryId] && args.repoPath?.trim()) {
-      await this.inspectLocalPath(args.repoPath.trim());
+      const inspected = await this.inspectLocalPath(args.repoPath.trim());
+      if (inspected.repoId) {
+        this.state.repoIdMap[args.repositoryId] = inspected.resolvedPath;
+        this.saveState();
+      }
     }
     let result: unknown;
     switch (args.op) {
@@ -1163,7 +1363,7 @@ export class GitWorkbenchEngine {
     const resolvedDir = path.resolve(args.path);
     let outputMsg = "";
 
-    if (args.action === "open_terminal" || args.action === "run_terminal_command") {
+    if (args.action === "open_terminal") {
       let stat: fs.Stats;
       try {
         stat = await fsp.stat(resolvedDir);
@@ -1172,142 +1372,69 @@ export class GitWorkbenchEngine {
       }
       const workDir = stat.isDirectory() ? resolvedDir : path.dirname(resolvedDir);
 
-      if (args.action === "open_terminal") {
-        if (process.platform === "win32") {
-          let hasWt = false;
-          try {
-            await execFileAsync("where", ["wt.exe"], { windowsHide: true, timeout: 5_000 });
-            hasWt = true;
-          } catch {
-            hasWt = false;
-          }
-          if (hasWt) {
-            spawn("wt.exe", ["-d", workDir, "powershell.exe", "-NoExit"], {
-              cwd: workDir,
-              detached: true,
-              stdio: "ignore"
-            }).unref();
-          } else {
-            const escaped = workDir.replace(/'/g, "''");
-            spawn(
-              "cmd.exe",
-              [
-                "/c",
-                "start",
-                "PowerShell",
-                "powershell.exe",
-                "-NoExit",
-                "-Command",
-                `Set-Location -LiteralPath '${escaped}'`
-              ],
-              { cwd: workDir, detached: true, stdio: "ignore", windowsHide: true }
-            ).unref();
-          }
-          outputMsg = `已在 PowerShell 终端打开目录: ${workDir}`;
-        } else if (process.platform === "darwin") {
-          spawn("open", ["-a", "Terminal", workDir], { detached: true, stdio: "ignore" }).unref();
-          outputMsg = `已在系统终端中打开：${workDir}`;
-        } else {
-          const candidates = [
-            { cmd: "x-terminal-emulator", args: [] as string[] },
-            { cmd: "gnome-terminal", args: ["--working-directory", workDir] },
-            { cmd: "konsole", args: ["--workdir", workDir] },
-            { cmd: "xterm", args: [] as string[] }
-          ];
-          let launched = false;
-          for (const candidate of candidates) {
-            try {
-              await execFileAsync("which", [candidate.cmd], { timeout: 3_000 });
-              spawn(candidate.cmd, candidate.args, { cwd: workDir, detached: true, stdio: "ignore" }).unref();
-              launched = true;
-              break;
-            } catch {
-              // try next terminal emulator
-            }
-          }
-          if (!launched) {
-            throw new Error("未找到可用的系统终端程序");
-          }
-          outputMsg = `已在系统终端中打开：${workDir}`;
+      if (process.platform === "win32") {
+        let hasWt = false;
+        try {
+          await execFileAsync("where", ["wt.exe"], { windowsHide: true, timeout: 5_000 });
+          hasWt = true;
+        } catch {
+          hasWt = false;
         }
-        const updated = await this.inspectLocalPath(workDir);
-        return {
-          text: outputMsg,
-          payload: {
-            ok: true,
-            message: outputMsg,
-            local: updated,
-            recentPaths: this.state.recentPaths
+        if (hasWt) {
+          spawn("wt.exe", ["-d", workDir, "powershell.exe", "-NoExit"], {
+            cwd: workDir,
+            detached: true,
+            stdio: "ignore"
+          }).unref();
+        } else {
+          const escaped = workDir.replace(/'/g, "''");
+          spawn(
+            "cmd.exe",
+            [
+              "/c",
+              "start",
+              "PowerShell",
+              "powershell.exe",
+              "-NoExit",
+              "-Command",
+              `Set-Location -LiteralPath '${escaped}'`
+            ],
+            { cwd: workDir, detached: true, stdio: "ignore", windowsHide: true }
+          ).unref();
+        }
+        outputMsg = `已在 PowerShell 终端打开目录: ${workDir}`;
+      } else if (process.platform === "darwin") {
+        spawn("open", ["-a", "Terminal", workDir], { detached: true, stdio: "ignore" }).unref();
+        outputMsg = `已在系统终端中打开：${workDir}`;
+      } else {
+        const candidates = [
+          { cmd: "x-terminal-emulator", args: [] as string[] },
+          { cmd: "gnome-terminal", args: ["--working-directory", workDir] },
+          { cmd: "konsole", args: ["--workdir", workDir] },
+          { cmd: "xterm", args: [] as string[] }
+        ];
+        let launched = false;
+        for (const candidate of candidates) {
+          try {
+            await execFileAsync("which", [candidate.cmd], { timeout: 3_000 });
+            spawn(candidate.cmd, candidate.args, { cwd: workDir, detached: true, stdio: "ignore" }).unref();
+            launched = true;
+            break;
+          } catch {
+            // try next terminal emulator
           }
-        };
+        }
+        if (!launched) {
+          throw new Error("未找到可用的系统终端程序");
+        }
+        outputMsg = `已在系统终端中打开：${workDir}`;
       }
-
-      const command = (args.command || "").trim();
-      if (!command) {
-        throw new Error("请输入要执行的命令");
-      }
-      const childEnv: NodeJS.ProcessEnv = {
-        ...process.env,
-        GIT_PAGER: "cat",
-        PAGER: "cat",
-        GIT_TERMINAL_PROMPT: "0",
-        GIT_CONFIG_COUNT: "1",
-        GIT_CONFIG_KEY_0: "core.quotepath",
-        GIT_CONFIG_VALUE_0: "false"
-      };
-      const startTime = Date.now();
-      let code = 0;
-      let stdout = "";
-      let stderr = "";
-      try {
-        const res =
-          process.platform === "win32"
-            ? await execFileAsync(
-                "powershell.exe",
-                [
-                  "-NoProfile",
-                  "-Command",
-                  `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; ${command}`
-                ],
-                {
-                  cwd: workDir,
-                  env: childEnv,
-                  encoding: "utf8",
-                  windowsHide: true,
-                  timeout: 60_000,
-                  maxBuffer: 4 * 1024 * 1024
-                }
-              )
-            : await execFileAsync("/bin/sh", ["-lc", command], {
-                cwd: workDir,
-                env: childEnv,
-                encoding: "utf8",
-                windowsHide: true,
-                timeout: 60_000,
-                maxBuffer: 4 * 1024 * 1024
-              });
-        stdout = res.stdout ?? "";
-        stderr = res.stderr ?? "";
-      } catch (err: any) {
-        code = typeof err?.code === "number" ? err.code : 1;
-        stdout = typeof err?.stdout === "string" ? err.stdout : "";
-        stderr =
-          typeof err?.stderr === "string" && err.stderr
-            ? err.stderr
-            : err instanceof Error
-              ? err.message
-              : String(err);
-      }
-      const durationMs = Date.now() - startTime;
-      const terminal = { command, cwd: workDir, code, stdout, stderr, durationMs };
-      outputMsg = code === 0 ? `命令执行成功（${durationMs}ms）` : `命令执行失败（退出码 ${code}）`;
       const updated = await this.inspectLocalPath(workDir);
       return {
         text: outputMsg,
         payload: {
-          ok: code === 0,
+          ok: true,
           message: outputMsg,
-          terminal,
           local: updated,
           recentPaths: this.state.recentPaths
         }
@@ -1688,30 +1815,55 @@ export class GitWorkbenchEngine {
           if (selectedFiles.length === 0) {
             throw new Error("请至少勾选一个要提交的文件");
           }
-          if (prevHeadSha) {
-            await runGit(repoRoot, ["reset", "--quiet"]);
-          } else {
-            await runGit(repoRoot, ["rm", "-r", "--cached", "--quiet", "--", "."], { allowFailure: true });
+          const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gtv-idx-"));
+          const tmpIndex = path.join(tmpDir, "index");
+          const idxEnv: NodeJS.ProcessEnv = { ...process.env, GIT_INDEX_FILE: tmpIndex };
+          try {
+            await runGit(repoRoot, ["read-tree", prevHeadSha ? "HEAD" : "--empty"], { env: idxEnv });
+            await runGit(repoRoot, ["--literal-pathspecs", "add", "-A", "--", ...selectedFiles], { env: idxEnv });
+            const diffCheck = await runGit(repoRoot, ["diff", "--cached", "--quiet"], {
+              allowFailure: true,
+              env: idxEnv
+            });
+            if (diffCheck.code === 0) {
+              throw new Error("没有可提交的改动（工作区或所选文件无变更）");
+            }
+            const commitArgs = ["commit", "-m", summary];
+            if (description) commitArgs.push("-m", description);
+            const commitRes = await runGit(repoRoot, commitArgs, { allowFailure: true, env: idxEnv });
+            if (commitRes.code !== 0) {
+              const errText = (commitRes.stderr || commitRes.stdout || "Git Commit 失败").trim();
+              if (/Author identity unknown|Please tell me who you are/i.test(errText)) {
+                throw new Error(
+                  "Git 尚未配置用户名或邮箱，请点击「终端」执行 git config --global user.name 和 user.email 后再提交。"
+                );
+              }
+              throw new Error(errText);
+            }
+            await runGit(repoRoot, ["--literal-pathspecs", "reset", "--quiet", "HEAD", "--", ...selectedFiles], {
+              allowFailure: true
+            });
+          } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
           }
-          await runGit(repoRoot, ["add", "-A", "--", ...selectedFiles]);
         } else {
           await runGit(repoRoot, ["add", "-A"]);
-        }
-        const diffCheck = await runGit(repoRoot, ["diff", "--cached", "--quiet"], { allowFailure: true });
-        if (diffCheck.code === 0) {
-          throw new Error("没有可提交的改动（工作区或所选文件无变更）");
-        }
-        const commitArgs = ["commit", "-m", summary];
-        if (description) commitArgs.push("-m", description);
-        const commitRes = await runGit(repoRoot, commitArgs, { allowFailure: true });
-        if (commitRes.code !== 0) {
-          const errText = (commitRes.stderr || commitRes.stdout || "Git Commit 失败").trim();
-          if (/Author identity unknown|Please tell me who you are/i.test(errText)) {
-            throw new Error(
-              "Git 尚未配置用户名或邮箱，请点击「终端」执行 git config --global user.name 和 user.email 后再提交。"
-            );
+          const diffCheck = await runGit(repoRoot, ["diff", "--cached", "--quiet"], { allowFailure: true });
+          if (diffCheck.code === 0) {
+            throw new Error("没有可提交的改动（工作区或所选文件无变更）");
           }
-          throw new Error(errText);
+          const commitArgs = ["commit", "-m", summary];
+          if (description) commitArgs.push("-m", description);
+          const commitRes = await runGit(repoRoot, commitArgs, { allowFailure: true });
+          if (commitRes.code !== 0) {
+            const errText = (commitRes.stderr || commitRes.stdout || "Git Commit 失败").trim();
+            if (/Author identity unknown|Please tell me who you are/i.test(errText)) {
+              throw new Error(
+                "Git 尚未配置用户名或邮箱，请点击「终端」执行 git config --global user.name 和 user.email 后再提交。"
+              );
+            }
+            throw new Error(errText);
+          }
         }
         const shaRes = await runGit(repoRoot, ["rev-parse", "--short", "HEAD"], { allowFailure: true });
         const commitSha = shaRes.code === 0 ? shaRes.stdout.trim() : undefined;
@@ -1771,15 +1923,21 @@ export class GitWorkbenchEngine {
               combined
             );
           const isGitHubHttps = /^https:\/\/github\.com\//i.test(remoteUrl);
-          const token = this.getEffectiveToken();
+          const token = (await this.resolveToken()).token;
           if (isAuthErr && isGitHubHttps && token) {
             usedToken = token;
             usedBasicAuth = Buffer.from(`x-access-token:${token}`, "utf8").toString("base64");
-            res = await runGit(
-              repoRoot,
-              ["-c", `http.https://github.com/.extraheader=AUTHORIZATION: basic ${usedBasicAuth}`, ...pushArgs],
-              { allowFailure: true, timeoutMs: 60_000 }
-            );
+            // Pass the ephemeral auth header via env-injected git config instead of argv,
+            // so the base64 credential never shows up in `ps` / /proc/<pid>/cmdline.
+            const pushEnv: NodeJS.ProcessEnv = {
+              ...process.env,
+              GIT_CONFIG_COUNT: "2",
+              GIT_CONFIG_KEY_0: "core.quotepath",
+              GIT_CONFIG_VALUE_0: "false",
+              GIT_CONFIG_KEY_1: "http.https://github.com/.extraheader",
+              GIT_CONFIG_VALUE_1: `AUTHORIZATION: basic ${usedBasicAuth}`
+            };
+            res = await runGit(repoRoot, pushArgs, { allowFailure: true, timeoutMs: 60_000, env: pushEnv });
           }
         }
         if (res.code !== 0) {
@@ -1805,6 +1963,10 @@ export class GitWorkbenchEngine {
             : `已推送分支 ${branchName} 到 ${remoteName}`;
         break;
       }
+      default: {
+        const exhaustive: never = args.action;
+        throw new Error(`不支持的 Git 操作: ${String(exhaustive)}`);
+      }
     }
 
     const updated = await this.inspectLocalPath(repoRoot);
@@ -1821,14 +1983,32 @@ export class GitWorkbenchEngine {
 
   async remoteGitHubOp(args: RemoteGitHubOpArgs): Promise<RemoteGitHubResult> {
     if (args.op === "save_token") {
-      this.state.githubToken = args.token?.trim() || undefined;
+      const next = args.token?.trim() || undefined;
+      const persist = args.persist === true;
+      this.externalTokenCache = undefined;
       this.githubProviders.clear();
+      if (persist && next) {
+        // Explicit opt-in: remember on this machine in secrets.json (0600), never in state.json.
+        this.state.githubToken = undefined;
+        this.writeSecrets(next);
+      } else {
+        // Default: keep the token in memory for this session only and never write it to disk.
+        this.state.githubToken = next;
+        this.writeSecrets(undefined);
+      }
       this.saveState();
+      const resolved = await this.resolveToken();
       return {
-        text: "Token updated",
+        text: next
+          ? persist
+            ? "Token saved to secrets.json"
+            : "Token kept in memory for this session"
+          : "Token cleared",
         payload: {
           ok: true,
-          hasGithubToken: Boolean(this.getEffectiveToken())
+          hasGithubToken: Boolean(resolved.token),
+          tokenSource: resolved.source,
+          persisted: Boolean(persist && next)
         }
       };
     }

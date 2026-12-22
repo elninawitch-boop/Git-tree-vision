@@ -237,8 +237,7 @@ registerAppTool(
       files: z.array(z.string()).optional(),
       stageAll: z.boolean().optional(),
       remote: z.string().optional(),
-      setUpstream: z.boolean().optional(),
-      command: z.string().optional()
+      setUpstream: z.boolean().optional()
     },
     _meta: APP_ONLY_META
   },
@@ -271,7 +270,13 @@ registerAppTool(
       ref: z.string().optional(),
       page: z.number().optional(),
       perPage: z.number().optional(),
-      token: z.string().optional()
+      token: z.string().optional(),
+      persist: z
+        .boolean()
+        .optional()
+        .describe(
+          "Only for op='save_token': when true, persist the token to secrets.json (0600). Default false keeps it in memory for this session only."
+        )
     },
     _meta: APP_ONLY_META
   },

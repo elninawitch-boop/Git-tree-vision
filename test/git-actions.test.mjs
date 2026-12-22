@@ -1,0 +1,602 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, it } from "node:test";
+
+import { GitWorkbenchEngine, GIT_ACTION_NAMES } from "../.tmp-test/git-actions.mjs";
+
+const TMP_BASE = process.env.GTV_TEST_TMP || os.tmpdir();
+
+function git(cwd, args) {
+  return execFileSync("git", ["-C", cwd, ...args], {
+    encoding: "utf8",
+    windowsHide: true,
+    env: {
+      ...process.env,
+      GIT_TERMINAL_PROMPT: "0",
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "core.quotepath",
+      GIT_CONFIG_VALUE_0: "false"
+    }
+  });
+}
+
+function createTempEnv({ initRepo = true, withInitialCommit = true } = {}) {
+  fs.mkdirSync(TMP_BASE, { recursive: true });
+  const root = fs.mkdtempSync(path.join(TMP_BASE, "gtv-"));
+  const repo = path.join(root, "repo");
+  const dataDir = path.join(root, "data");
+  fs.mkdirSync(repo, { recursive: true });
+  fs.mkdirSync(dataDir, { recursive: true });
+
+  if (initRepo) {
+    git(repo, ["init", "-b", "main"]);
+    git(repo, ["config", "user.name", "Test User"]);
+    git(repo, ["config", "user.email", "test@example.com"]);
+    git(repo, ["config", "core.autocrlf", "false"]);
+    if (withInitialCommit) {
+      fs.writeFileSync(path.join(repo, "a.txt"), "a1\n", "utf8");
+      fs.writeFileSync(path.join(repo, "b.txt"), "b1\n", "utf8");
+      git(repo, ["add", "-A"]);
+      git(repo, ["commit", "-m", "initial commit"]);
+    }
+  }
+
+  const engine = new GitWorkbenchEngine(dataDir);
+  return {
+    root,
+    repo,
+    dataDir,
+    engine,
+    cleanup() {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  };
+}
+
+function revParse(repo, ref) {
+  return git(repo, ["rev-parse", ref]).trim();
+}
+
+function statusPorcelain(repo) {
+  return git(repo, ["status", "--porcelain=v1"]);
+}
+
+function commitFiles(repo, ref = "HEAD") {
+  return git(repo, ["show", "--pretty=format:", "--name-only", ref])
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .sort();
+}
+
+describe("P2-1 partial commit", () => {
+  it("commits only selected files and preserves previously staged file", async () => {
+    const env = createTempEnv();
+    try {
+      fs.writeFileSync(path.join(env.repo, "a.txt"), "a2-staged\n", "utf8");
+      git(env.repo, ["add", "a.txt"]);
+      fs.writeFileSync(path.join(env.repo, "b.txt"), "b2-unstaged\n", "utf8");
+      fs.writeFileSync(path.join(env.repo, "c.txt"), "c1-untracked\n", "utf8");
+
+      const res = await env.engine.runGitAction({
+        path: env.repo,
+        action: "commit",
+        message: "partial commit b and c",
+        files: ["b.txt", "c.txt"],
+        stageAll: false
+      });
+
+      assert.equal(res.payload.ok, true);
+      assert.deepEqual(commitFiles(env.repo, "HEAD"), ["b.txt", "c.txt"]);
+      const status = statusPorcelain(env.repo);
+      assert.match(status, /^M  a\.txt$/m);
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("restores staged index when selected file has no changes", async () => {
+    const env = createTempEnv();
+    try {
+      fs.writeFileSync(path.join(env.repo, "a.txt"), "a2-staged\n", "utf8");
+      git(env.repo, ["add", "a.txt"]);
+
+      await assert.rejects(() =>
+        env.engine.runGitAction({
+          path: env.repo,
+          action: "commit",
+          message: "should fail empty selection",
+          files: ["b.txt"],
+          stageAll: false
+        })
+      );
+
+      const status = statusPorcelain(env.repo);
+      assert.match(status, /^M  a\.txt$/m);
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("restores staged index when pre-commit hook fails", async () => {
+    const env = createTempEnv();
+    try {
+      const hookPath = path.join(env.repo, ".git", "hooks", "pre-commit");
+      fs.mkdirSync(path.dirname(hookPath), { recursive: true });
+      fs.writeFileSync(hookPath, "#!/bin/sh\necho 'hook blocked' >&2\nexit 1\n", { mode: 0o755 });
+
+      fs.writeFileSync(path.join(env.repo, "a.txt"), "a2-staged\n", "utf8");
+      git(env.repo, ["add", "a.txt"]);
+      fs.writeFileSync(path.join(env.repo, "b.txt"), "b2-unstaged\n", "utf8");
+
+      await assert.rejects(() =>
+        env.engine.runGitAction({
+          path: env.repo,
+          action: "commit",
+          message: "hook should fail",
+          files: ["b.txt"],
+          stageAll: false
+        })
+      );
+
+      const status = statusPorcelain(env.repo);
+      assert.match(status, /^M  a\.txt$/m);
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("handles initial commit (no HEAD) with partial file selection", async () => {
+    const env = createTempEnv({ withInitialCommit: false });
+    try {
+      fs.writeFileSync(path.join(env.repo, "x.txt"), "x1\n", "utf8");
+      fs.writeFileSync(path.join(env.repo, "y.txt"), "y1\n", "utf8");
+
+      const res = await env.engine.runGitAction({
+        path: env.repo,
+        action: "commit",
+        message: "root partial commit",
+        files: ["x.txt"],
+        stageAll: false
+      });
+
+      assert.equal(res.payload.ok, true);
+      assert.deepEqual(commitFiles(env.repo, "HEAD"), ["x.txt"]);
+      const status = statusPorcelain(env.repo);
+      assert.match(status, /^\?\? y\.txt$/m);
+    } finally {
+      env.cleanup();
+    }
+  });
+});
+
+describe("P2-3 destructive and branch operations", () => {
+  it("supports merge fast-forward, --no-ff, conflict abort, and rejects continue while conflicted", async () => {
+    const env = createTempEnv();
+    try {
+      // Fast-forward merge
+      git(env.repo, ["checkout", "-b", "ff-branch"]);
+      fs.writeFileSync(path.join(env.repo, "ff.txt"), "ff\n", "utf8");
+      git(env.repo, ["add", "ff.txt"]);
+      git(env.repo, ["commit", "-m", "ff commit"]);
+      const ffSha = revParse(env.repo, "ff-branch");
+      git(env.repo, ["checkout", "main"]);
+
+      const ffRes = await env.engine.runGitAction({
+        path: env.repo,
+        action: "merge",
+        target: "ff-branch",
+        noFf: false
+      });
+      assert.equal(ffRes.payload.ok, true);
+      assert.equal(revParse(env.repo, "HEAD"), ffSha);
+      assert.equal(git(env.repo, ["rev-list", "--parents", "-n", "1", "HEAD"]).trim().split(" ").length, 2);
+
+      // --no-ff merge
+      git(env.repo, ["checkout", "-b", "noff-branch"]);
+      fs.writeFileSync(path.join(env.repo, "noff.txt"), "noff\n", "utf8");
+      git(env.repo, ["add", "noff.txt"]);
+      git(env.repo, ["commit", "-m", "noff commit"]);
+      git(env.repo, ["checkout", "main"]);
+
+      const noFfRes = await env.engine.runGitAction({
+        path: env.repo,
+        action: "merge",
+        target: "noff-branch",
+        noFf: true
+      });
+      assert.equal(noFfRes.payload.ok, true);
+      assert.equal(git(env.repo, ["rev-list", "--parents", "-n", "1", "HEAD"]).trim().split(" ").length, 3);
+
+      // Conflict merge -> continue fails -> abort restores clean tree
+      git(env.repo, ["checkout", "-b", "conflict-merge"]);
+      fs.writeFileSync(path.join(env.repo, "a.txt"), "from branch\n", "utf8");
+      git(env.repo, ["add", "a.txt"]);
+      git(env.repo, ["commit", "-m", "branch edit a"]);
+      git(env.repo, ["checkout", "main"]);
+      fs.writeFileSync(path.join(env.repo, "a.txt"), "from main\n", "utf8");
+      git(env.repo, ["add", "a.txt"]);
+      git(env.repo, ["commit", "-m", "main edit a"]);
+
+      const conflictRes = await env.engine.runGitAction({
+        path: env.repo,
+        action: "merge",
+        target: "conflict-merge"
+      });
+      assert.equal(conflictRes.payload.ok, false);
+      assert.equal(conflictRes.payload.conflict, true);
+      assert.equal(conflictRes.payload.inProgress?.kind, "merge");
+
+      await assert.rejects(() =>
+        env.engine.runGitAction({
+          path: env.repo,
+          action: "continue_in_progress"
+        })
+      );
+
+      const abortRes = await env.engine.runGitAction({
+        path: env.repo,
+        action: "abort_in_progress"
+      });
+      assert.equal(abortRes.payload.ok, true);
+      assert.equal(statusPorcelain(env.repo).trim(), "");
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("supports clean rebase, undo_canvas_action, and conflict abort", async () => {
+    const env = createTempEnv();
+    try {
+      git(env.repo, ["checkout", "-b", "feat"]);
+      fs.writeFileSync(path.join(env.repo, "feat.txt"), "feat\n", "utf8");
+      git(env.repo, ["add", "feat.txt"]);
+      git(env.repo, ["commit", "-m", "feat commit"]);
+      const preRebaseSha = revParse(env.repo, "feat");
+
+      git(env.repo, ["checkout", "main"]);
+      fs.writeFileSync(path.join(env.repo, "main.txt"), "main\n", "utf8");
+      git(env.repo, ["add", "main.txt"]);
+      git(env.repo, ["commit", "-m", "main commit"]);
+
+      git(env.repo, ["checkout", "feat"]);
+      const rebaseRes = await env.engine.runGitAction({
+        path: env.repo,
+        action: "rebase",
+        target: "feat",
+        startPoint: "main"
+      });
+      assert.equal(rebaseRes.payload.ok, true);
+      assert.notEqual(revParse(env.repo, "feat"), preRebaseSha);
+
+      const undoRes = await env.engine.runGitAction({
+        path: env.repo,
+        action: "undo_canvas_action"
+      });
+      assert.equal(undoRes.payload.ok, true);
+      assert.equal(revParse(env.repo, "feat"), preRebaseSha);
+
+      // Rebase conflict -> abort
+      git(env.repo, ["checkout", "-b", "feat-conflict", preRebaseSha]);
+      fs.writeFileSync(path.join(env.repo, "a.txt"), "feat conflict\n", "utf8");
+      git(env.repo, ["add", "a.txt"]);
+      git(env.repo, ["commit", "-m", "feat edit a"]);
+
+      git(env.repo, ["checkout", "main"]);
+      fs.writeFileSync(path.join(env.repo, "a.txt"), "main conflict\n", "utf8");
+      git(env.repo, ["add", "a.txt"]);
+      git(env.repo, ["commit", "-m", "main edit a"]);
+
+      git(env.repo, ["checkout", "feat-conflict"]);
+      const conflictRes = await env.engine.runGitAction({
+        path: env.repo,
+        action: "rebase",
+        target: "feat-conflict",
+        startPoint: "main"
+      });
+      assert.equal(conflictRes.payload.ok, false);
+      assert.equal(conflictRes.payload.conflict, true);
+      assert.equal(conflictRes.payload.inProgress?.kind, "rebase");
+
+      const abortRes = await env.engine.runGitAction({
+        path: env.repo,
+        action: "abort_in_progress"
+      });
+      assert.equal(abortRes.payload.ok, true);
+      assert.equal(statusPorcelain(env.repo).trim(), "");
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("cherry_pick rejects ancestor commit and aborts on conflict", async () => {
+    const env = createTempEnv();
+    try {
+      const headSha = revParse(env.repo, "HEAD");
+      await assert.rejects(() =>
+        env.engine.runGitAction({
+          path: env.repo,
+          action: "cherry_pick",
+          target: headSha
+        })
+      );
+
+      git(env.repo, ["checkout", "-b", "side"]);
+      fs.writeFileSync(path.join(env.repo, "a.txt"), "side edit\n", "utf8");
+      git(env.repo, ["add", "a.txt"]);
+      git(env.repo, ["commit", "-m", "side edit a"]);
+      const sideSha = revParse(env.repo, "HEAD");
+
+      git(env.repo, ["checkout", "main"]);
+      fs.writeFileSync(path.join(env.repo, "a.txt"), "main edit\n", "utf8");
+      git(env.repo, ["add", "a.txt"]);
+      git(env.repo, ["commit", "-m", "main edit a"]);
+
+      const conflictRes = await env.engine.runGitAction({
+        path: env.repo,
+        action: "cherry_pick",
+        target: sideSha
+      });
+      assert.equal(conflictRes.payload.ok, false);
+      assert.equal(conflictRes.payload.conflict, true);
+      assert.equal(conflictRes.payload.inProgress?.kind, "cherry-pick");
+
+      const abortRes = await env.engine.runGitAction({
+        path: env.repo,
+        action: "abort_in_progress"
+      });
+      assert.equal(abortRes.payload.ok, true);
+      assert.equal(statusPorcelain(env.repo).trim(), "");
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("move_branch refuses dirty worktree on current branch and supports undo when clean", async () => {
+    const env = createTempEnv();
+    try {
+      const firstSha = revParse(env.repo, "HEAD");
+      fs.writeFileSync(path.join(env.repo, "a.txt"), "a2\n", "utf8");
+      git(env.repo, ["add", "a.txt"]);
+      git(env.repo, ["commit", "-m", "second commit"]);
+      const secondSha = revParse(env.repo, "HEAD");
+
+      // Dirty worktree -> refuse
+      fs.writeFileSync(path.join(env.repo, "b.txt"), "dirty\n", "utf8");
+      await assert.rejects(() =>
+        env.engine.runGitAction({
+          path: env.repo,
+          action: "move_branch",
+          target: "main",
+          startPoint: firstSha
+        })
+      );
+      assert.equal(revParse(env.repo, "main"), secondSha);
+
+      // Clean worktree -> move and undo
+      git(env.repo, ["checkout", "--", "b.txt"]);
+      const moveRes = await env.engine.runGitAction({
+        path: env.repo,
+        action: "move_branch",
+        target: "main",
+        startPoint: firstSha
+      });
+      assert.equal(moveRes.payload.ok, true);
+      assert.equal(revParse(env.repo, "main"), firstSha);
+
+      const undoRes = await env.engine.runGitAction({
+        path: env.repo,
+        action: "undo_canvas_action"
+      });
+      assert.equal(undoRes.payload.ok, true);
+      assert.equal(revParse(env.repo, "main"), secondSha);
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("delete_branch protects current and unmerged branches unless forced", async () => {
+    const env = createTempEnv();
+    try {
+      // Cannot delete current branch
+      await assert.rejects(() =>
+        env.engine.runGitAction({
+          path: env.repo,
+          action: "delete_branch",
+          target: "main"
+        })
+      );
+
+      git(env.repo, ["checkout", "-b", "unmerged"]);
+      fs.writeFileSync(path.join(env.repo, "u.txt"), "unmerged\n", "utf8");
+      git(env.repo, ["add", "u.txt"]);
+      git(env.repo, ["commit", "-m", "unmerged commit"]);
+      git(env.repo, ["checkout", "main"]);
+
+      // Cannot delete unmerged without force
+      await assert.rejects(() =>
+        env.engine.runGitAction({
+          path: env.repo,
+          action: "delete_branch",
+          target: "unmerged"
+        })
+      );
+
+      // Deletes with force: true
+      const delRes = await env.engine.runGitAction({
+        path: env.repo,
+        action: "delete_branch",
+        target: "unmerged",
+        force: true
+      });
+      assert.equal(delRes.payload.ok, true);
+      const branches = git(env.repo, ["branch", "--list", "unmerged"]).trim();
+      assert.equal(branches, "");
+    } finally {
+      env.cleanup();
+    }
+  });
+});
+
+describe("P1-2 run_terminal_command removed", () => {
+  it("excludes run_terminal_command from GIT_ACTION_NAMES and rejects execution", async () => {
+    assert.equal(GIT_ACTION_NAMES.includes("run_terminal_command"), false);
+    const env = createTempEnv();
+    try {
+      await assert.rejects(() =>
+        env.engine.runGitAction({
+          path: env.repo,
+          action: "run_terminal_command",
+          command: "echo should-not-run"
+        })
+      );
+    } finally {
+      env.cleanup();
+    }
+  });
+});
+
+describe("P2-2 token handling", () => {
+  it("stores default save_token in session memory only", async () => {
+    const prevEnvToken = process.env.GITHUB_TOKEN;
+    delete process.env.GITHUB_TOKEN;
+    const env = createTempEnv({ initRepo: false });
+    try {
+      const token = "ghp_session_only_test_token_12345";
+      const res = await env.engine.remoteGitHubOp({ op: "save_token", token });
+      assert.equal(res.payload.ok, true);
+      assert.equal(res.payload.persisted, false);
+      assert.equal(res.payload.tokenSource, "session");
+      assert.equal(res.payload.hasGithubToken, true);
+      assert.equal(env.engine.getStateSnapshot().githubToken, undefined);
+      assert.equal(fs.existsSync(env.engine.secretsFile), false);
+      if (fs.existsSync(env.engine.stateFile)) {
+        const stateRaw = fs.readFileSync(env.engine.stateFile, "utf8");
+        assert.equal(stateRaw.includes(token), false);
+      }
+    } finally {
+      if (prevEnvToken === undefined) delete process.env.GITHUB_TOKEN;
+      else process.env.GITHUB_TOKEN = prevEnvToken;
+      env.cleanup();
+    }
+  });
+
+  it("persists token to secrets.json when persist is true, never state.json", async () => {
+    const prevEnvToken = process.env.GITHUB_TOKEN;
+    delete process.env.GITHUB_TOKEN;
+    const env = createTempEnv({ initRepo: false });
+    try {
+      const token = "ghp_persisted_secret_token_67890";
+      const res = await env.engine.remoteGitHubOp({ op: "save_token", token, persist: true });
+      assert.equal(res.payload.ok, true);
+      assert.equal(res.payload.persisted, true);
+      assert.equal(res.payload.tokenSource, "secrets");
+      assert.equal(fs.existsSync(env.engine.secretsFile), true);
+      assert.equal(fs.readFileSync(env.engine.secretsFile, "utf8").includes(token), true);
+      if (fs.existsSync(env.engine.stateFile)) {
+        assert.equal(fs.readFileSync(env.engine.stateFile, "utf8").includes(token), false);
+      }
+
+      const reloaded = new GitWorkbenchEngine(env.dataDir);
+      const bundle = await reloaded.getInitialBundle();
+      assert.equal(bundle.hasGithubToken, true);
+      assert.equal(reloaded.getStateSnapshot().githubToken, undefined);
+      if (fs.existsSync(reloaded.stateFile)) {
+        assert.equal(fs.readFileSync(reloaded.stateFile, "utf8").includes(token), false);
+      }
+    } finally {
+      if (prevEnvToken === undefined) delete process.env.GITHUB_TOKEN;
+      else process.env.GITHUB_TOKEN = prevEnvToken;
+      env.cleanup();
+    }
+  });
+
+  it("scrubs legacy githubToken from state.json into memory without creating secrets.json", async () => {
+    const prevEnvToken = process.env.GITHUB_TOKEN;
+    delete process.env.GITHUB_TOKEN;
+    const env = createTempEnv({ initRepo: false });
+    try {
+      const legacyToken = "ghp_legacy_state_token_abcde";
+      fs.writeFileSync(
+        path.join(env.dataDir, "state.json"),
+        JSON.stringify({
+          activeMode: "remote",
+          recentPaths: [],
+          activeRemote: "GIS-Info/web-git-graph",
+          recentRemotes: ["GIS-Info/web-git-graph"],
+          githubToken: legacyToken,
+          repoIdMap: {},
+          canvasUndoMap: {}
+        }),
+        "utf8"
+      );
+
+      const migrated = new GitWorkbenchEngine(env.dataDir);
+      assert.equal(migrated.getStateSnapshot().githubToken, undefined);
+      assert.equal(fs.existsSync(migrated.secretsFile), false);
+      const stateAfter = fs.readFileSync(migrated.stateFile, "utf8");
+      assert.equal(stateAfter.includes(legacyToken), false);
+      const bundle = await migrated.getInitialBundle();
+      assert.equal(bundle.hasGithubToken, true);
+    } finally {
+      if (prevEnvToken === undefined) delete process.env.GITHUB_TOKEN;
+      else process.env.GITHUB_TOKEN = prevEnvToken;
+      env.cleanup();
+    }
+  });
+
+  it("deletes secrets.json when clearing token", async () => {
+    const prevEnvToken = process.env.GITHUB_TOKEN;
+    delete process.env.GITHUB_TOKEN;
+    const env = createTempEnv({ initRepo: false });
+    try {
+      await env.engine.remoteGitHubOp({ op: "save_token", token: "ghp_to_clear_99999", persist: true });
+      assert.equal(fs.existsSync(env.engine.secretsFile), true);
+
+      const cleared = await env.engine.remoteGitHubOp({ op: "save_token", token: "" });
+      assert.equal(cleared.payload.ok, true);
+      assert.equal(cleared.payload.persisted, false);
+      assert.equal(fs.existsSync(env.engine.secretsFile), false);
+    } finally {
+      if (prevEnvToken === undefined) delete process.env.GITHUB_TOKEN;
+      else process.env.GITHUB_TOKEN = prevEnvToken;
+      env.cleanup();
+    }
+  });
+
+  it("reads GITHUB_TOKEN env var without writing secrets.json", async () => {
+    const prevEnvToken = process.env.GITHUB_TOKEN;
+    process.env.GITHUB_TOKEN = "ghp_env_var_token_54321";
+    const env = createTempEnv({ initRepo: false });
+    try {
+      const bundle = await env.engine.getInitialBundle();
+      assert.equal(bundle.hasGithubToken, true);
+      assert.equal(fs.existsSync(env.engine.secretsFile), false);
+    } finally {
+      if (prevEnvToken === undefined) delete process.env.GITHUB_TOKEN;
+      else process.env.GITHUB_TOKEN = prevEnvToken;
+      env.cleanup();
+    }
+  });
+});
+
+describe("P3-3 localGraphOp repoPath fallback", () => {
+  it("resolves history via repoPath when repositoryId is unknown", async () => {
+    const env = createTempEnv();
+    try {
+      const res = await env.engine.localGraphOp({
+        op: "history",
+        repositoryId: "repo_unknown_id",
+        repoPath: env.repo
+      });
+      assert.ok(res.data);
+      const commits = res.data.commits ?? res.data.entries ?? [];
+      assert.ok(Array.isArray(commits) && commits.length >= 1);
+    } finally {
+      env.cleanup();
+    }
+  });
+});

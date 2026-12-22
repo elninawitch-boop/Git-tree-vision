@@ -4,16 +4,25 @@
   "description": "Interactive Git Graph & Sidebar Workbench for Antigravity MCP Apps",
   "private": true,
   "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/elninawitch-boop/Git-tree-vision.git"
+  },
   "scripts": {
     "build": "npm run build:ui && npm run build:server",
     "build:ui": "vite build",
     "build:server": "node build-server.mjs",
+    "test": "node scripts/run-tests.mjs",
     "verify": "node scripts/verify-mcp.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "^1.0.0",
     "@modelcontextprotocol/sdk": "^1.12.0",
-    "zod": "^3.24.0"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

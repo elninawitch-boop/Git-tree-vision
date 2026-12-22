@@ -376,6 +376,40 @@ export function instrumentWebGitGraphShadow(
   `;
   shadow.appendChild(style);
 
+  let selectorCheckDone = false;
+  let selectorCheckTimer: ReturnType<typeof setTimeout> | null = null;
+  const hasNonStyleChildren = () =>
+    Array.from(shadow.children).some((el) => el.tagName !== "STYLE");
+  const checkExpectedSelectors = () => {
+    if (selectorCheckDone) return;
+    if (!hasNonStyleChildren()) return;
+    selectorCheckDone = true;
+    checkObserver.disconnect();
+    for (const sel of [".toolbar", ".ref-select"]) {
+      if (!shadow.querySelector(sel)) {
+        console.warn(
+          `[git-tree-vision] Expected <web-git-graph> shadow selector missing: ${sel}`
+        );
+      }
+    }
+  };
+  const checkObserver = new MutationObserver(() => {
+    if (selectorCheckDone || selectorCheckTimer !== null) return;
+    if (!hasNonStyleChildren()) return;
+    selectorCheckTimer = setTimeout(checkExpectedSelectors, 0);
+  });
+  if (hasNonStyleChildren()) {
+    selectorCheckTimer = setTimeout(checkExpectedSelectors, 0);
+  } else {
+    checkObserver.observe(shadow, { childList: true, subtree: true });
+    setTimeout(() => {
+      if (!selectorCheckDone) {
+        selectorCheckDone = true;
+        checkObserver.disconnect();
+      }
+    }, 5000);
+  }
+
   let pressedShadowEl: HTMLElement | null = null;
 
   shadow.addEventListener("pointerdown", (ev) => {

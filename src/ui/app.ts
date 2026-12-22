@@ -23,6 +23,7 @@ import {
   renderRichCommitDiff,
   shortSha
 } from "./render-github";
+import { renderBranchPillHtml } from "./render-helpers";
 import {
   installDocumentSpringDelegation,
   instrumentWebGitGraphShadow,
@@ -374,12 +375,7 @@ function renderLocalState(local: any, mountGraphIfChanged = true): void {
       </button>`;
   } else {
     for (const b of branches) {
-      pillsHtml += `
-        <button type="button" class="wb-branch-pill spring-btn ${b.isCurrent ? "active" : ""}" data-checkout-branch="${escapeHtml(b.name)}" title="${b.isCurrent ? "当前所在分支" : `点击切换到分支 ${b.name}`}">
-          <span class="wb-branch-dot"></span>
-          <span>${escapeHtml(b.name)}</span>
-          ${b.track ? `<span class="wb-branch-track">${escapeHtml(b.track)}</span>` : ""}
-        </button>`;
+      pillsHtml += renderBranchPillHtml(b);
     }
   }
   branchPillsStrip.innerHTML = pillsHtml;
@@ -1440,9 +1436,14 @@ function openTokenModal(): void {
     </div>
     <div class="wb-modal-body" style="display:grid;gap:10px;">
       <p style="margin:0;color:var(--wb-muted);line-height:1.5;">
-        公开仓库无需 Token 即可直接浏览（上限 60 次/小时）。若触发速率限制或需查看私有仓库，可在下方填入只读 PAT（保存在本机插件数据目录，留空保存可清除）。
+        公开仓库无需 Token 即可直接浏览（上限 60 次/小时）。若触发速率限制或需查看私有仓库，可在下方填入只读 PAT。
+        默认只保存在内存里、<strong>不写入磁盘</strong>（关闭面板即失效）；插件也会自动复用系统中已有的凭据（<code>GITHUB_TOKEN</code> 环境变量、<code>gh</code> CLI、Git 凭据管理器）。留空保存可清除。
       </p>
-      <input id="tk-input" class="wb-input" type="password" placeholder="ghp_... 或 github_pat_..." />
+      <input id="tk-input" class="wb-input" type="password" placeholder="ghp_... 或 github_pat_..." autocomplete="off" />
+      <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;color:var(--wb-muted);">
+        <input type="checkbox" id="tk-persist" />
+        <span>记住到本机（写入 <code>secrets.json</code>，仅当前用户可读；不勾选则完全不落盘）</span>
+      </label>
     </div>
     <div class="wb-modal-footer">
       <button type="button" class="wb-btn wb-btn-ghost spring-btn" id="tk-cancel">取消</button>
@@ -1454,9 +1455,31 @@ function openTokenModal(): void {
   modalBox.querySelector("#tk-cancel")?.addEventListener("click", closeModal);
   modalBox.querySelector("#tk-save")?.addEventListener("click", async () => {
     const val = modalBox.querySelector<HTMLInputElement>("#tk-input")?.value || "";
+    const persist = Boolean(modalBox.querySelector<HTMLInputElement>("#tk-persist")?.checked);
     closeModal();
-    await transport.invoke("app_remote_github", { op: "save_token", token: val });
-    showToast(val.trim() ? "已保存 GitHub Token" : "已清除已保存的 GitHub Token");
+    const res = await transport.invoke<{
+      hasGithubToken?: boolean;
+      tokenSource?: string;
+      persisted?: boolean;
+    }>("app_remote_github", { op: "save_token", token: val, persist });
+    const sourceLabel: Record<string, string> = {
+      session: "本次会话",
+      env: "GITHUB_TOKEN 环境变量",
+      secrets: "secrets.json",
+      gh: "gh CLI",
+      "credential-helper": "Git 凭据管理器"
+    };
+    if (val.trim()) {
+      showToast(
+        res?.persisted
+          ? "已保存 Token 并写入 secrets.json（仅当前用户可读）"
+          : "已保存 Token（仅本次会话有效，未写入磁盘）"
+      );
+    } else if (res?.hasGithubToken && res.tokenSource && res.tokenSource !== "none") {
+      showToast(`已清除本插件保存的 Token；仍会自动使用：${sourceLabel[res.tokenSource] || res.tokenSource}`);
+    } else {
+      showToast("已清除 GitHub Token");
+    }
     if (activeMode === "remote") void loadRemoteView(true);
   });
 }

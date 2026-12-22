@@ -1,0 +1,70 @@
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import * as esbuild from "esbuild";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, "..");
+const wggRoot = path.resolve(rootDir, "vendor", "web-git-graph");
+const tmpDir = path.join(rootDir, ".tmp-test");
+const reposDir = path.join(tmpDir, "repos");
+
+let exitCode = 1;
+
+try {
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+  fs.mkdirSync(reposDir, { recursive: true });
+
+  await esbuild.build({
+    absWorkingDir: rootDir,
+    entryPoints: [path.join(rootDir, "src", "core", "git-actions.ts")],
+    bundle: true,
+    platform: "node",
+    target: "node22",
+    format: "esm",
+    outfile: path.join(tmpDir, "git-actions.mjs"),
+    banner: {
+      js: [
+        'import { createRequire as __agCreateRequire } from "node:module";',
+        "const require = __agCreateRequire(import.meta.url);"
+      ].join("\n")
+    },
+    alias: {
+      "@web-git-graph/protocol": path.join(wggRoot, "protocol", "src"),
+      "@web-git-graph/node": path.join(wggRoot, "node", "src"),
+      "@web-git-graph/web": path.join(wggRoot, "web", "src")
+    },
+    logLevel: "warning"
+  });
+
+  await esbuild.build({
+    absWorkingDir: rootDir,
+    entryPoints: [path.join(rootDir, "src", "ui", "render-helpers.ts")],
+    bundle: true,
+    platform: "node",
+    target: "node22",
+    format: "esm",
+    outfile: path.join(tmpDir, "render-helpers.mjs"),
+    logLevel: "warning"
+  });
+
+  const result = spawnSync(
+    process.execPath,
+    ["--test", "test/git-actions.test.mjs", "test/security-ui.test.mjs"],
+    {
+      cwd: rootDir,
+      stdio: "inherit",
+      env: {
+        ...process.env,
+        GTV_TEST_TMP: reposDir
+      }
+    }
+  );
+
+  exitCode = typeof result.status === "number" ? result.status : 1;
+} finally {
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+}
+
+process.exit(exitCode);

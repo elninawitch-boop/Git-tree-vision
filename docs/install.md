@@ -14,7 +14,7 @@ This guide covers installing, updating, uninstalling, and troubleshooting **Git 
 > Please install Git Tree Vision by following https://github.com/elninawitch-boop/Git-tree-vision/blob/main/docs/install.md
 > ```
 >
-> The assistant will complete preparation and installation. You only need to restart Antigravity afterward (an assistant running inside Antigravity cannot restart the host app).
+> The assistant will complete preparation and installation. You only need to restart Antigravity afterward (an assistant running inside Antigravity cannot restart the host app). You may review this document before asking an AI assistant to follow it.
 
 ### Instructions for AI assistants
 
@@ -66,6 +66,14 @@ If you are installing Git Tree Vision on behalf of a user, follow these rules:
    - Report the source path, installed plugin path, and installed commit SHA (if cloned via git).
    - Tell the user to **restart Antigravity** (or reload plugins) and open **Git Graph** from the right auxiliary pane (`+` menu) or the left **Plugins** sidebar.
 
+### Build from source
+
+Prebuilt `dist/server.mjs` and `dist/app.html` are committed for convenience. If you prefer to build them locally before copying to the plugins directory (requires Node.js 22+):
+
+```bash
+npm ci && npm run build
+```
+
 ### Manual update
 
 1. Pull the latest `main` branch in your source folder (or re-download the zip).
@@ -100,7 +108,7 @@ Optional: remove saved recent paths and GitHub token under `%USERPROFILE%\.gemin
 > 请按 https://github.com/elninawitch-boop/Git-tree-vision/blob/main/docs/install.md 帮我安装 Git Tree Vision。
 > ```
 >
-> 它会自动完成准备代码、复制安装与文件校验。完成后你只需要自己重启一次 Antigravity 即可（AI 就运行在 Antigravity 里，没法替你重启客户端）。
+> 它会自动完成准备代码、复制安装与文件校验。完成后你只需要自己重启一次 Antigravity 即可（AI 就运行在 Antigravity 里，没法替你重启客户端）。在让 AI 助手按本文操作前，建议先自行审阅文档内容。
 
 ### 给 AI 助手的说明
 
@@ -151,6 +159,14 @@ Optional: remove saved recent paths and GitHub token under `%USERPROFILE%\.gemin
      - `dist/app.html`
    - 向用户汇报源码路径、插件安装路径以及当前 commit SHA（若通过 git 获取）。
    - 提醒用户**重启 Antigravity**（或重载插件），之后在右侧辅助面板 `+` 菜单或左侧 **Plugins** 中打开 **Git Graph**。
+
+### 从源码构建
+
+仓库已内置构建产物 `dist/server.mjs` 与 `dist/app.html` 以便直接安装。如果希望在复制到插件目录前自行从源码构建（需要 Node.js 22+）：
+
+```bash
+npm ci && npm run build
+```
 
 ### 手动更新
 

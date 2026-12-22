@@ -18,5 +18,5 @@
       "@web-git-graph/node": ["./vendor/web-git-graph/node/src/index.ts"]
     }
   },
-  "include": ["src/**/*", "app.html"]
+  "include": ["src/**/*"]
 }

@@ -17,7 +17,7 @@
   - 将分支便利贴、`HEAD` 或提交圆点拖到目标上，先在弹窗里看 Merge、Rebase、Cherry-pick 或移动指针的示意图，确认后再执行 Git 命令。
   - 拖拽贴近或越过画布四边时自动平滑滚屏，实时更新虚线连线与磁吸高亮。
   - 支持 `Shift+点击` 或工具栏「`双选操作`」跨屏配对两个分支/提交，不用长距离拖拽。
-  - 提供画布操作撤销栈（`撤销`）与冲突状态条（`--abort` / `--continue` / 唤起 AI 协助解冲突）。
+  - 提供画布操作撤销栈（`撤销`）与冲突状态条（`--abort` / `--continue`）；其中 AI 协助按钮仅向宿主对话发送结构化的冲突摘要消息，不会直接修改文件。
 - **可视化 Commit、Push 与直开终端**
   - 提交弹窗通过 `git status --porcelain=v1 -z -uall` 列出修改、新增、删除、重命名与未跟踪文件（支持中文文件名），支持勾选部分提交、填写 Summary/Description、`Ctrl+Enter` 提交。
   - `Push` 按钮提示领先提交数（`Push ↑N`）或首次推送（`Push (首次)`）；无上游分支时自动带 `-u`；工作区有未提交改动时给出提醒；HTTPS GitHub 推送遇认证失败时可临时用已保存 Token 注入请求头重试（不写入 `.git/config`）。
@@ -44,13 +44,14 @@ src/ui/app.ts             工作台壳、分支控制、Commit / Push / 目录�
 src/ui/canvas.ts          交互画布、四向靠边自动滚屏、动画预演弹窗
 ```
 
-`src/ui/app.ts` 与 `src/ui/canvas.ts` 仅通过 `transport.invoke(...)` 通信，不直接导入 `@modelcontextprotocol/ext-apps`，同一份 `dist/app.html` 可直接挂载到 MCP App、VS Code Webview 或独立 HTTP 服务。
+`src/ui/app.ts` 与 `src/ui/canvas.ts` 仅通过 `transport.invoke(...)` 通信，不直接导入 `@modelcontextprotocol/ext-apps`。`src/ui/transport.ts` 中已预留 `VsCodeWebviewTransport` 与 `HttpStandaloneTransport` 适配器，但本仓库目前尚未包含 VS Code 扩展宿主与独立 HTTP 服务。
 
 ## 限制与已知边界
 
 - 后端 Git 命令默认非交互执行（`GIT_TERMINAL_PROMPT=0`）。若系统尚未配置 SSH Key 或 Git Credential Manager，请在远程页配置 GitHub Token，或点「`>_ 终端`」手动登录一次。
 - 默认不提供 `force push`；遇到 `non-fast-forward` 拒绝时提示先 Pull。
-- 未配置 GitHub Token 时 API 限额为 60 次/小时；配置 PAT 后提升至 5000 次/小时并可浏览私有仓库（Token 保存在本机插件数据目录，不进仓库）。
+- 未配置 GitHub Token 时 API 限额为 60 次/小时；配置后提升至 5000 次/小时并可浏览私有仓库。**Token 默认不落盘**：在「Token」弹窗中填写的 token 只保存在内存里，仅当前会话有效。插件也会按以下顺序自动复用系统中已有的凭据：`GITHUB_TOKEN` 环境变量 → `gh auth token`（GitHub CLI）→ Git 凭据管理器（GCM / Keychain / libsecret）。只有在弹窗中勾选「记住到本机」时才会写入本机插件数据目录的 `secrets.json`（不进仓库、仅当前用户可读），且永远不会写入 `state.json`。
+- 自动远程 slug 识别（`extractGitHubSlug`）仅支持 `github.com` 地址，不自动识别自托管的 GitHub Enterprise 域名。
 - 在 Windows 上，Antigravity 插件扫描器会跳过 NTFS 目录联接（`mklink /J`），请使用真实目录复制。
 
 ## 安装到 Antigravity
@@ -59,9 +60,9 @@ src/ui/canvas.ts          交互画布、四向靠边自动滚屏、动画预演
 > ```text
 > 请按 https://github.com/elninawitch-boop/Git-tree-vision/blob/main/docs/install.md 帮我安装 Git Tree Vision。
 > ```
-> 完整安装、更新、卸载与排查步骤见 [docs/install.md](./docs/install.md#中文)。
+> 完整安装、更新、卸载与排查步骤见 [docs/install.md](./docs/install.md#中文)。让 AI 助手执行前，建议先自行审阅该文档。
 
-仓库已包含构建产物 `dist/server.mjs` 与 `dist/app.html`，可直接安装：
+仓库已包含构建产物 `dist/server.mjs` 与 `dist/app.html`，可直接安装；如需从源码自行构建，可运行 `npm ci && npm run build`。
 
 1. 将本仓库克隆或复制到全局插件目录：
    - **Windows**：`%USERPROFILE%\.gemini\config\plugins\git-graph`

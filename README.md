@@ -17,7 +17,7 @@ Interactive Git branch graph, drag-and-drop Merge/Rebase preview canvas, Commit/
   - Drag a branch sticky note, `HEAD`, or commit node onto another target to preview Merge, Rebase, Cherry-pick, or branch-pointer moves before running Git.
   - Adaptive 4-edge auto-scrolling while dragging near or past the viewport border.
   - `Shift+Click` (or the `双选操作` toolbar toggle) pairs two branches or commits across wide graphs without dragging.
-  - Persistent undo stack (`撤销`) for canvas branch operations and an in-progress conflict bar for `--abort` / `--continue` / AI-assisted conflict resolution.
+  - Persistent undo stack (`撤销`) for canvas branch operations and an in-progress conflict bar for `--abort` / `--continue`, plus an AI conflict action that sends a structured conflict summary message to the host chat rather than modifying files directly.
 - **Commit, Push, and terminal launch**
   - Commit modal lists modified, added, deleted, renamed, and untracked files (including non-ASCII paths via `git status --porcelain=v1 -z -uall`) with selective staging, Summary + Description fields, and `Ctrl+Enter` submit.
   - Push button shows ahead count (`Push ↑N`) or first-push state (`Push (首次)`), runs `git push -u` when no upstream exists, warns on uncommitted changes, and retries HTTPS GitHub auth failures once using an ephemeral header from your saved token without writing to `.git/config`.
@@ -44,13 +44,14 @@ src/ui/app.ts             Workbench shell, branch controls, Commit/Push/Browse m
 src/ui/canvas.ts          Interactive DAG canvas, edge auto-scroll, preview modals
 ```
 
-`src/ui/app.ts` and `src/ui/canvas.ts` call `transport.invoke(...)` instead of importing `@modelcontextprotocol/ext-apps` directly, so the same frontend bundle (`dist/app.html`) runs inside MCP Apps, a VS Code Webview, or a standalone local HTTP server.
+`src/ui/app.ts` and `src/ui/canvas.ts` call `transport.invoke(...)` instead of importing `@modelcontextprotocol/ext-apps` directly. `VsCodeWebviewTransport` and `HttpStandaloneTransport` are prepared transport adapters in `src/ui/transport.ts`; a VS Code extension host and standalone HTTP server are not yet included in this repository.
 
 ## Limits
 
 - Git operations run non-interactively (`GIT_TERMINAL_PROMPT=0`). If SSH keys or Git Credential Manager are not already set up, configure a GitHub token inside the remote tab or use `>_ 终端` to sign in manually.
 - Force push is omitted; non-fast-forward rejections prompt you to pull first.
-- GitHub API calls without a token are limited to 60 requests/hour (private repositories and higher limits up to 5,000 requests/hour require a PAT stored in local plugin data, outside the repository).
+- GitHub API calls without a token are limited to 60 requests/hour; a token raises the limit to 5,000/hour and enables private repositories. **Tokens are not written to disk by default**: a token entered in the Token dialog lives in memory for the current session only. The plugin also reuses credentials you already have, in this order: `GITHUB_TOKEN` environment variable → `gh auth token` (GitHub CLI) → the Git credential helper (Git Credential Manager / Keychain / libsecret). Only when you tick "Remember on this machine" in the dialog is the token stored in `secrets.json` inside the local plugin data directory (outside the repository, user-only file permissions); it is never written to `state.json`.
+- Automatic remote slug matching (`extractGitHubSlug`) only recognizes `github.com` URLs; self-hosted GitHub Enterprise domains are not auto-detected.
 - On Windows, Antigravity's plugin scanner skips NTFS directory junctions (`mklink /J`). Use a real directory copy instead.
 
 ## Install into Antigravity
@@ -59,9 +60,9 @@ src/ui/canvas.ts          Interactive DAG canvas, edge auto-scroll, preview moda
 > ```text
 > Please install Git Tree Vision by following https://github.com/elninawitch-boop/Git-tree-vision/blob/main/docs/install.md
 > ```
-> See [docs/install.md](./docs/install.md) for full instructions, updating, uninstalling, and troubleshooting.
+> See [docs/install.md](./docs/install.md) for full instructions, updating, uninstalling, and troubleshooting. You can review it before asking an AI assistant to follow it.
 
-Prebuilt `dist/server.mjs` and `dist/app.html` are included in the repository.
+Prebuilt `dist/server.mjs` and `dist/app.html` are included in the repository. To build them from source instead, run `npm ci && npm run build`.
 
 1. Copy or clone this repository into the Antigravity plugins directory:
    - **Windows**: `%USERPROFILE%\.gemini\config\plugins\git-graph`
