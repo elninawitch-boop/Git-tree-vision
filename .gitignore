@@ -4,3 +4,4 @@ Thumbs.db
 *.log
 .taste-skill/
 .tmp-verify/
+.tmp-test/

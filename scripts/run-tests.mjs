@@ -64,7 +64,7 @@ try {
 
   exitCode = typeof result.status === "number" ? result.status : 1;
 } finally {
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 process.exit(exitCode);
