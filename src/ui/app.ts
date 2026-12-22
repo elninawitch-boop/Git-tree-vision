@@ -801,15 +801,21 @@ async function openFolderBrowserModal(startPath?: string): Promise<void> {
   modalBox.className = "wb-modal";
 
   const renderDir = async (dirPath?: string) => {
-    modalBox.innerHTML = `
-      <div class="wb-modal-header">
-        <span>选择本地仓库或项目目录</span>
-        <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" id="mdl-close">✕</button>
-      </div>
-      <div class="wb-modal-body">
-        <div style="padding:16px;color:var(--wb-muted);text-align:center;">正在读取目录…</div>
-      </div>`;
-    modalBox.querySelector("#mdl-close")?.addEventListener("click", closeModal);
+    const existingBody = modalBox.querySelector<HTMLElement>(".wb-modal-body");
+    if (existingBody) {
+      existingBody.style.opacity = "0.55";
+      existingBody.style.pointerEvents = "none";
+    } else {
+      modalBox.innerHTML = `
+        <div class="wb-modal-header">
+          <span>选择本地仓库或项目目录</span>
+          <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" id="mdl-close">✕</button>
+        </div>
+        <div class="wb-modal-body">
+          <div style="padding:16px;color:var(--wb-muted);text-align:center;">正在读取目录…</div>
+        </div>`;
+      modalBox.querySelector("#mdl-close")?.addEventListener("click", closeModal);
+    }
 
     try {
       const data = await transport.invoke("app_browse_dirs", { path: dirPath });
@@ -818,7 +824,7 @@ async function openFolderBrowserModal(startPath?: string): Promise<void> {
           <span>浏览本地目录</span>
           <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" id="mdl-close">✕</button>
         </div>
-        <div class="wb-modal-body">
+        <div class="wb-modal-body wb-fade-in-200">
           <div style="display:flex;align-items:center;gap:6px;margin-bottom:8px;">
             ${
               !data.isDrivesView
@@ -1518,7 +1524,7 @@ function openBranchContextMenu(
      ${
        !isSymbolicRemoteHead
          ? `<button type="button" class="wb-ctx-item spring-btn" id="chip-checkout">
-              <span>⚡ 检出 ${escapeHtml(refText)}</span>
+              <span>检出 ${escapeHtml(refText)}</span>
             </button>`
          : ""
      }
@@ -1644,7 +1650,7 @@ function bindGraphEvents(graphEl: WebGitGraphElement, isLocal: boolean): void {
                .map((r) => {
                  const shortName = r.name.replace(/^refs\/(heads|remotes)\//, "");
                  return `<button type="button" class="wb-ctx-item spring-btn" data-ctx-co="${escapeHtml(shortName)}" data-ctx-rem="${r.kind === "remote"}">
-                   <span>⚡ 切换到分支 ${escapeHtml(shortName)}</span>
+                   <span>切换到分支 ${escapeHtml(shortName)}</span>
                  </button>`;
                })
                .join("") +
@@ -1805,7 +1811,7 @@ btnToggleHaptic.addEventListener("click", () => {
   const next = !isHapticEnabled();
   setHapticEnabled(next);
   btnToggleHaptic.classList.toggle("active-util", next);
-  btnToggleHaptic.textContent = next ? "⚡ 力反馈" : "⚡ 静音弹簧";
+  btnToggleHaptic.textContent = next ? "力反馈" : "静音";
   if (next) triggerForceFeedback("branch-lock");
 });
 

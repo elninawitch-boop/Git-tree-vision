@@ -130,20 +130,21 @@ export function triggerForceFeedback(kind: ForceKind = "press"): void {
 
 /**
  * Solves an under-damped Hooke's law spring from `fromScale` -> 1.0
+ * Tuned for a slightly slower, cushy elastic bounce.
  */
-function buildSpringReleaseKeyframes(fromScale = 0.89, initialVelocity = 3.2): Keyframe[] {
-  const stiffness = 560;
-  const damping = 17.5;
-  const mass = 0.85;
+function buildSpringReleaseKeyframes(fromScale = 0.9, initialVelocity = 2.6): Keyframe[] {
+  const stiffness = 340;
+  const damping = 13.5;
+  const mass = 1.0;
   const dt = 1 / 60;
 
   let x = fromScale - 1; // displacement from rest (1.0)
   let v = initialVelocity;
   const frames: Keyframe[] = [];
 
-  for (let i = 0; i <= 26; i++) {
+  for (let i = 0; i <= 36; i++) {
     const s = 1 + x;
-    const ty = Math.max(-1.5, Math.min(2, -x * 10));
+    const ty = Math.max(-1.2, Math.min(1.5, -x * 7));
     frames.push({
       transform: `scale(${s.toFixed(4)}) translateY(${ty.toFixed(2)}px)`
     });
@@ -156,8 +157,21 @@ function buildSpringReleaseKeyframes(fromScale = 0.89, initialVelocity = 3.2): K
   return frames;
 }
 
-const SPRING_FRAMES_STRONG = buildSpringReleaseKeyframes(0.87, 3.8);
-const SPRING_FRAMES_NORMAL = buildSpringReleaseKeyframes(0.91, 3.0);
+const SPRING_FRAMES_STRONG = buildSpringReleaseKeyframes(0.88, 3.0);
+const SPRING_FRAMES_NORMAL = buildSpringReleaseKeyframes(0.92, 2.3);
+const activeSpringAnims = new WeakMap<HTMLElement, Animation>();
+
+function cancelSpringAnim(el: HTMLElement): void {
+  const prev = activeSpringAnims.get(el);
+  if (prev) {
+    try {
+      prev.cancel();
+    } catch {
+      // ignore
+    }
+    activeSpringAnims.delete(el);
+  }
+}
 
 function spawnRipple(el: HTMLElement, clientX: number, clientY: number): void {
   const rect = el.getBoundingClientRect();
@@ -170,24 +184,26 @@ function spawnRipple(el: HTMLElement, clientX: number, clientY: number): void {
   ripple.style.left = `${clientX - rect.left}px`;
   ripple.style.top = `${clientY - rect.top}px`;
   el.appendChild(ripple);
-  setTimeout(() => ripple.remove(), 450);
+  setTimeout(() => ripple.remove(), 580);
 }
 
 export function animateSpringPress(el: HTMLElement, strong = false, clientX?: number, clientY?: number): void {
   if (el.hasAttribute("disabled")) return;
+  cancelSpringAnim(el);
   el.classList.add("is-pressed");
-  const targetScale = strong ? 0.87 : 0.91;
-  el.animate(
+  const targetScale = strong ? 0.88 : 0.92;
+  const anim = el.animate(
     [
       { transform: "scale(1) translateY(0px)" },
-      { transform: `scale(${targetScale}) translateY(1.5px)` }
+      { transform: `scale(${targetScale}) translateY(1px)` }
     ],
     {
-      duration: 65,
-      easing: "cubic-bezier(0.2, 0, 0, 1)",
+      duration: 115,
+      easing: "cubic-bezier(0.22, 1, 0.36, 1)",
       fill: "forwards"
     }
   );
+  activeSpringAnims.set(el, anim);
   if (clientX !== undefined && clientY !== undefined) {
     spawnRipple(el, clientX, clientY);
   }
@@ -197,11 +213,23 @@ export function animateSpringPress(el: HTMLElement, strong = false, clientX?: nu
 export function animateSpringRelease(el: HTMLElement, strong = false, withReleaseSound = true): void {
   if (!el.classList.contains("is-pressed") && !strong) return;
   el.classList.remove("is-pressed");
-  el.animate(strong ? SPRING_FRAMES_STRONG : SPRING_FRAMES_NORMAL, {
-    duration: 430,
+  cancelSpringAnim(el);
+  const anim = el.animate(strong ? SPRING_FRAMES_STRONG : SPRING_FRAMES_NORMAL, {
+    duration: 620,
     easing: "linear",
     fill: "forwards"
   });
+  activeSpringAnims.set(el, anim);
+  anim.onfinish = () => {
+    if (activeSpringAnims.get(el) === anim) {
+      activeSpringAnims.delete(el);
+      try {
+        anim.cancel();
+      } catch {
+        // ignore
+      }
+    }
+  };
   if (withReleaseSound) {
     triggerForceFeedback("release");
   }
@@ -213,19 +241,26 @@ export function animateSpringRelease(el: HTMLElement, strong = false, withReleas
 export function triggerStageRecoil(stageEl: HTMLElement | null): void {
   triggerForceFeedback("branch-lock");
   if (!stageEl) return;
-  stageEl.animate(
+  cancelSpringAnim(stageEl);
+  const anim = stageEl.animate(
     [
       { transform: "translateY(0px) scale(1)" },
-      { transform: "translateY(3px) scale(0.996)" },
-      { transform: "translateY(-1.5px) scale(1.001)" },
-      { transform: "translateY(0.5px) scale(1)" },
+      { transform: "translateY(2.5px) scale(0.996)" },
+      { transform: "translateY(-1.2px) scale(1.001)" },
+      { transform: "translateY(0.4px) scale(1)" },
       { transform: "translateY(0px) scale(1)" }
     ],
     {
-      duration: 340,
+      duration: 480,
       easing: "cubic-bezier(0.22, 1, 0.36, 1)"
     }
   );
+  activeSpringAnims.set(stageEl, anim);
+  anim.onfinish = () => {
+    if (activeSpringAnims.get(stageEl) === anim) {
+      activeSpringAnims.delete(stageEl);
+    }
+  };
 }
 
 const SPRING_SELECTOR = ".spring-btn, .wb-branch-pill, .wb-ctx-item, .wb-dir-row, .wb-repo-item";
@@ -241,6 +276,9 @@ export function installDocumentSpringDelegation(): void {
     if (e.button !== 0) return;
     const target = (e.target as HTMLElement | null)?.closest<HTMLElement>(SPRING_SELECTOR);
     if (!target || target.hasAttribute("disabled")) return;
+    if (activeEl && activeEl !== target) {
+      animateSpringRelease(activeEl, activeStrong, false);
+    }
     activeEl = target;
     activeStrong = target.classList.contains("wb-branch-pill") || target.id === "btn-new-branch";
     animateSpringPress(target, activeStrong, e.clientX, e.clientY);
@@ -256,6 +294,7 @@ export function installDocumentSpringDelegation(): void {
 
   document.addEventListener("pointerup", releaseActive);
   document.addEventListener("pointercancel", releaseActive);
+  window.addEventListener("blur", releaseActive);
 }
 
 /**

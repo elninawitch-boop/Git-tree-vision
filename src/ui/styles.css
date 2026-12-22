@@ -107,10 +107,10 @@ html, body {
   user-select: none;
   -webkit-tap-highlight-color: transparent;
   transition:
-    background-color 140ms ease,
-    border-color 140ms ease,
-    color 140ms ease,
-    box-shadow 140ms ease;
+    background-color 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .spring-btn.is-pressed {
@@ -124,7 +124,7 @@ html, body {
   background: currentColor;
   opacity: 0.24;
   transform: translate(-50%, -50%) scale(0);
-  animation: tactile-shockwave 420ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: tactile-shockwave 560ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 @keyframes tactile-shockwave {
@@ -198,17 +198,33 @@ html, body {
 .wb-header-utils {
   display: flex;
   align-items: center;
+  flex-wrap: nowrap;
   gap: 5px;
   flex-shrink: 0;
+}
+
+#btn-toggle-haptic {
+  min-width: 56px;
+  justify-content: center;
 }
 
 @media (max-width: 760px) {
   .wb-mode-tabs {
     order: 1;
   }
+  .wb-tab {
+    padding: 5px 8px;
+  }
   .wb-header-utils {
     order: 2;
     margin-left: auto;
+  }
+  .wb-header-utils .wb-btn-ghost {
+    padding: 0 7px;
+    font-size: 11px;
+  }
+  #btn-toggle-haptic {
+    min-width: 50px;
   }
   .wb-path-group {
     order: 3;
@@ -697,6 +713,26 @@ web-git-graph {
 }
 
 /* Modal */
+@keyframes wb-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes wb-modal-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 .wb-modal-backdrop {
   position: fixed;
   inset: 0;
@@ -706,6 +742,7 @@ web-git-graph {
   align-items: center;
   justify-content: center;
   padding: 16px;
+  animation: wb-fade-in 200ms ease-out both;
 }
 
 .wb-modal {
@@ -719,6 +756,11 @@ web-git-graph {
   flex-direction: column;
   overflow: hidden;
   box-shadow: 0 16px 48px rgba(0, 0, 0, 0.55);
+  animation: wb-modal-fade-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.wb-fade-in-200 {
+  animation: wb-fade-in 200ms ease-out both;
 }
 
 .wb-modal.wide {
@@ -1176,7 +1218,7 @@ web-git-graph {
   touch-action: none;
   user-select: none;
   -webkit-user-drag: none;
-  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 140ms ease;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 220ms ease;
 }
 
 .ic-circle:hover {
@@ -1234,7 +1276,7 @@ web-git-graph {
   -webkit-user-drag: none;
   opacity: 0;
   transform: scale(0.8);
-  transition: opacity 140ms ease, transform 140ms ease, border-color 140ms ease;
+  transition: opacity 200ms ease, transform 200ms ease, border-color 200ms ease;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
 }
 
@@ -1335,7 +1377,7 @@ web-git-graph {
   user-select: none;
   -webkit-user-drag: none;
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.22);
-  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 140ms ease;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 220ms ease;
 }
 
 .ic-sticky:hover {

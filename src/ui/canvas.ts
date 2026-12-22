@@ -888,7 +888,7 @@ export class InteractiveGitCanvas {
                  ? `<button type="button" class="wb-btn wb-btn-secondary spring-btn" id="pc-move">⇄ 移动分支 ${escapeHtml(firstTipBranch!.name)} 指针到 ${escapeHtml(secondShort)}</button>`
                  : ""
              }
-             <button type="button" class="wb-btn wb-btn-secondary spring-btn" id="pc-checkout">⚡ 检出目标提交 ${escapeHtml(secondShort)}</button>
+             <button type="button" class="wb-btn wb-btn-secondary spring-btn" id="pc-checkout">检出目标提交 ${escapeHtml(secondShort)}</button>
              <button type="button" class="wb-btn wb-btn-secondary spring-btn" id="pc-branch">＋ 基于目标提交 ${escapeHtml(secondShort)} 新建分支</button>
            </div>
          </div>
