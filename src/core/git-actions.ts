@@ -98,6 +98,13 @@ export interface CanvasUndoEntry {
   prevHeadSha: string;
   movedBranch?: string;
   prevBranchSha?: string;
+  /**
+   * Post-operation tip SHA of `movedBranch` (for merge, rebase, cherry_pick, move_branch)
+   * or post-operation `HEAD` SHA (for checkout, create_branch).
+   * Legacy entries persisted in state.json without `resultSha` are rejected on undo
+   * rather than risking silent data loss via `reset --hard` or `branch -f`.
+   */
+  resultSha?: string;
   createdAt: number;
 }
 
@@ -1522,12 +1529,14 @@ export class GitWorkbenchEngine {
           outputMsg = formatCheckoutSummary(target, res.stdout);
         }
         if (prevHeadSha) {
+          const afterHeadSha = await resolveFullSha("HEAD");
           this.recordCanvasUndo(repoId, {
             label: `切换回 ${prevDetached ? prevHeadSha.slice(0, 7) : prevBranch}`,
             action: "checkout",
             prevBranch,
             prevDetached,
-            prevHeadSha
+            prevHeadSha,
+            resultSha: afterHeadSha
           });
         }
         break;
@@ -1543,12 +1552,14 @@ export class GitWorkbenchEngine {
         }
         await runGit(repoRoot, cmdArgs);
         if (prevHeadSha) {
+          const afterHeadSha = await resolveFullSha("HEAD");
           this.recordCanvasUndo(repoId, {
             label: `切回 ${prevDetached ? prevHeadSha.slice(0, 7) : prevBranch}`,
             action: "create_branch",
             prevBranch,
             prevDetached,
-            prevHeadSha
+            prevHeadSha,
+            resultSha: afterHeadSha
           });
         }
         outputMsg = `已创建并切换到分支 ${branchName}`;
@@ -1587,7 +1598,8 @@ export class GitWorkbenchEngine {
           prevDetached,
           prevHeadSha,
           movedBranch: branchName,
-          prevBranchSha: oldBranchSha
+          prevBranchSha: oldBranchSha,
+          resultSha: destSha
         });
         outputMsg = `已将分支 ${branchName} 移动到 ${destSha.slice(0, 7)}`;
         break;
@@ -1619,6 +1631,7 @@ export class GitWorkbenchEngine {
           if (conflictRes) return conflictRes;
           throw new Error((res.stderr || res.stdout || "Merge 失败").trim());
         }
+        const resultSha = await resolveFullSha(`refs/heads/${destBranch}`);
         this.recordCanvasUndo(repoId, {
           label: `撤销合并 (${source} → ${destBranch})`,
           action: "merge",
@@ -1626,7 +1639,8 @@ export class GitWorkbenchEngine {
           prevDetached,
           prevHeadSha,
           movedBranch: destBranch,
-          prevBranchSha: destBeforeSha
+          prevBranchSha: destBeforeSha,
+          resultSha
         });
         outputMsg = `已将 ${source} 合并到 ${destBranch}`;
         break;
@@ -1660,6 +1674,7 @@ export class GitWorkbenchEngine {
           if (conflictRes) return conflictRes;
           throw new Error((res.stderr || res.stdout || "Rebase 失败").trim());
         }
+        const resultSha = await resolveFullSha(`refs/heads/${targetBranch}`);
         this.recordCanvasUndo(repoId, {
           label: `撤销 Rebase (${targetBranch})`,
           action: "rebase",
@@ -1667,7 +1682,8 @@ export class GitWorkbenchEngine {
           prevDetached,
           prevHeadSha,
           movedBranch: targetBranch,
-          prevBranchSha: targetBeforeSha
+          prevBranchSha: targetBeforeSha,
+          resultSha
         });
         outputMsg = `已将 ${targetBranch} 变基（Rebase）到 ${ontoRef} 之后`;
         break;
@@ -1698,6 +1714,7 @@ export class GitWorkbenchEngine {
           if (conflictRes) return conflictRes;
           throw new Error((res.stderr || res.stdout || "Cherry-pick 失败").trim());
         }
+        const resultSha = await resolveFullSha(`refs/heads/${destBranch}`);
         this.recordCanvasUndo(repoId, {
           label: `撤销 Cherry-pick (${commitSha.slice(0, 7)})`,
           action: "cherry_pick",
@@ -1705,7 +1722,8 @@ export class GitWorkbenchEngine {
           prevDetached,
           prevHeadSha,
           movedBranch: destBranch,
-          prevBranchSha: destBeforeSha
+          prevBranchSha: destBeforeSha,
+          resultSha
         });
         outputMsg = `已将提交 ${commitSha.slice(0, 7)} 摘取到 ${destBranch}`;
         break;
@@ -1756,7 +1774,46 @@ export class GitWorkbenchEngine {
         if (inProgress.kind) {
           throw new Error("当前正处于冲突状态，请先点击「中止恢复 (--abort)」");
         }
+        // Legacy undo entries from older versions lack resultSha; refuse automatic rollback
+        // instead of risking silent data loss via reset --hard / branch -f.
+        if (!entry.resultSha) {
+          throw new Error(
+            `该撤销记录（${entry.label}）来自旧版本，缺少操作后分支尖端记录（resultSha），已拒绝自动回退；如确需回退请先备份或使用终端手动处理。`
+          );
+        }
+        if (entry.movedBranch && entry.prevBranchSha) {
+          const tipRes = await runGit(
+            repoRoot,
+            ["rev-parse", "--verify", `refs/heads/${entry.movedBranch}`],
+            { allowFailure: true }
+          );
+          if (tipRes.code !== 0 || !tipRes.stdout.trim()) {
+            throw new Error(
+              `分支「${entry.movedBranch}」已不存在或已被重命名，无法自动回退；如确需恢复请先备份或使用终端检查 reflog。`
+            );
+          }
+          const currentTipSha = tipRes.stdout.trim();
+          if (currentTipSha !== entry.resultSha) {
+            throw new Error(
+              `分支「${entry.movedBranch}」在操作后又有新提交（当前 ${currentTipSha.slice(0, 7)}，记录 ${entry.resultSha.slice(0, 7)}），已拒绝自动回退；如确需回退请先备份或使用终端。`
+            );
+          }
+        }
+        if (!entry.prevDetached && entry.prevBranch && (prevDetached || entry.prevBranch !== prevBranch)) {
+          const prevRefRes = await runGit(
+            repoRoot,
+            ["rev-parse", "--verify", `refs/heads/${entry.prevBranch}`],
+            { allowFailure: true }
+          );
+          if (prevRefRes.code !== 0 || !prevRefRes.stdout.trim()) {
+            throw new Error(`分支「${entry.prevBranch}」已不存在或已被重命名，无法切回。`);
+          }
+        }
+        const willResetCurrentBranch = Boolean(
+          entry.movedBranch && entry.prevBranchSha && !prevDetached && entry.movedBranch === prevBranch
+        );
         const needsHeadChange =
+          willResetCurrentBranch ||
           entry.prevHeadSha !== prevHeadSha ||
           entry.prevBranch !== prevBranch ||
           entry.prevDetached !== prevDetached;

@@ -39858,12 +39858,14 @@ var GitWorkbenchEngine = class {
           outputMsg = formatCheckoutSummary(target, res.stdout);
         }
         if (prevHeadSha) {
+          const afterHeadSha = await resolveFullSha("HEAD");
           this.recordCanvasUndo(repoId, {
             label: `\u5207\u6362\u56DE ${prevDetached ? prevHeadSha.slice(0, 7) : prevBranch}`,
             action: "checkout",
             prevBranch,
             prevDetached,
-            prevHeadSha
+            prevHeadSha,
+            resultSha: afterHeadSha
           });
         }
         break;
@@ -39879,12 +39881,14 @@ var GitWorkbenchEngine = class {
         }
         await runGit(repoRoot, cmdArgs);
         if (prevHeadSha) {
+          const afterHeadSha = await resolveFullSha("HEAD");
           this.recordCanvasUndo(repoId, {
             label: `\u5207\u56DE ${prevDetached ? prevHeadSha.slice(0, 7) : prevBranch}`,
             action: "create_branch",
             prevBranch,
             prevDetached,
-            prevHeadSha
+            prevHeadSha,
+            resultSha: afterHeadSha
           });
         }
         outputMsg = `\u5DF2\u521B\u5EFA\u5E76\u5207\u6362\u5230\u5206\u652F ${branchName}`;
@@ -39923,7 +39927,8 @@ var GitWorkbenchEngine = class {
           prevDetached,
           prevHeadSha,
           movedBranch: branchName,
-          prevBranchSha: oldBranchSha
+          prevBranchSha: oldBranchSha,
+          resultSha: destSha
         });
         outputMsg = `\u5DF2\u5C06\u5206\u652F ${branchName} \u79FB\u52A8\u5230 ${destSha.slice(0, 7)}`;
         break;
@@ -39955,6 +39960,7 @@ var GitWorkbenchEngine = class {
           if (conflictRes) return conflictRes;
           throw new Error((res.stderr || res.stdout || "Merge \u5931\u8D25").trim());
         }
+        const resultSha = await resolveFullSha(`refs/heads/${destBranch}`);
         this.recordCanvasUndo(repoId, {
           label: `\u64A4\u9500\u5408\u5E76 (${source} \u2192 ${destBranch})`,
           action: "merge",
@@ -39962,7 +39968,8 @@ var GitWorkbenchEngine = class {
           prevDetached,
           prevHeadSha,
           movedBranch: destBranch,
-          prevBranchSha: destBeforeSha
+          prevBranchSha: destBeforeSha,
+          resultSha
         });
         outputMsg = `\u5DF2\u5C06 ${source} \u5408\u5E76\u5230 ${destBranch}`;
         break;
@@ -39996,6 +40003,7 @@ var GitWorkbenchEngine = class {
           if (conflictRes) return conflictRes;
           throw new Error((res.stderr || res.stdout || "Rebase \u5931\u8D25").trim());
         }
+        const resultSha = await resolveFullSha(`refs/heads/${targetBranch}`);
         this.recordCanvasUndo(repoId, {
           label: `\u64A4\u9500 Rebase (${targetBranch})`,
           action: "rebase",
@@ -40003,7 +40011,8 @@ var GitWorkbenchEngine = class {
           prevDetached,
           prevHeadSha,
           movedBranch: targetBranch,
-          prevBranchSha: targetBeforeSha
+          prevBranchSha: targetBeforeSha,
+          resultSha
         });
         outputMsg = `\u5DF2\u5C06 ${targetBranch} \u53D8\u57FA\uFF08Rebase\uFF09\u5230 ${ontoRef} \u4E4B\u540E`;
         break;
@@ -40034,6 +40043,7 @@ var GitWorkbenchEngine = class {
           if (conflictRes) return conflictRes;
           throw new Error((res.stderr || res.stdout || "Cherry-pick \u5931\u8D25").trim());
         }
+        const resultSha = await resolveFullSha(`refs/heads/${destBranch}`);
         this.recordCanvasUndo(repoId, {
           label: `\u64A4\u9500 Cherry-pick (${commitSha.slice(0, 7)})`,
           action: "cherry_pick",
@@ -40041,7 +40051,8 @@ var GitWorkbenchEngine = class {
           prevDetached,
           prevHeadSha,
           movedBranch: destBranch,
-          prevBranchSha: destBeforeSha
+          prevBranchSha: destBeforeSha,
+          resultSha
         });
         outputMsg = `\u5DF2\u5C06\u63D0\u4EA4 ${commitSha.slice(0, 7)} \u6458\u53D6\u5230 ${destBranch}`;
         break;
@@ -40087,7 +40098,43 @@ var GitWorkbenchEngine = class {
         if (inProgress.kind) {
           throw new Error("\u5F53\u524D\u6B63\u5904\u4E8E\u51B2\u7A81\u72B6\u6001\uFF0C\u8BF7\u5148\u70B9\u51FB\u300C\u4E2D\u6B62\u6062\u590D (--abort)\u300D");
         }
-        const needsHeadChange = entry.prevHeadSha !== prevHeadSha || entry.prevBranch !== prevBranch || entry.prevDetached !== prevDetached;
+        if (!entry.resultSha) {
+          throw new Error(
+            `\u8BE5\u64A4\u9500\u8BB0\u5F55\uFF08${entry.label}\uFF09\u6765\u81EA\u65E7\u7248\u672C\uFF0C\u7F3A\u5C11\u64CD\u4F5C\u540E\u5206\u652F\u5C16\u7AEF\u8BB0\u5F55\uFF08resultSha\uFF09\uFF0C\u5DF2\u62D2\u7EDD\u81EA\u52A8\u56DE\u9000\uFF1B\u5982\u786E\u9700\u56DE\u9000\u8BF7\u5148\u5907\u4EFD\u6216\u4F7F\u7528\u7EC8\u7AEF\u624B\u52A8\u5904\u7406\u3002`
+          );
+        }
+        if (entry.movedBranch && entry.prevBranchSha) {
+          const tipRes = await runGit(
+            repoRoot,
+            ["rev-parse", "--verify", `refs/heads/${entry.movedBranch}`],
+            { allowFailure: true }
+          );
+          if (tipRes.code !== 0 || !tipRes.stdout.trim()) {
+            throw new Error(
+              `\u5206\u652F\u300C${entry.movedBranch}\u300D\u5DF2\u4E0D\u5B58\u5728\u6216\u5DF2\u88AB\u91CD\u547D\u540D\uFF0C\u65E0\u6CD5\u81EA\u52A8\u56DE\u9000\uFF1B\u5982\u786E\u9700\u6062\u590D\u8BF7\u5148\u5907\u4EFD\u6216\u4F7F\u7528\u7EC8\u7AEF\u68C0\u67E5 reflog\u3002`
+            );
+          }
+          const currentTipSha = tipRes.stdout.trim();
+          if (currentTipSha !== entry.resultSha) {
+            throw new Error(
+              `\u5206\u652F\u300C${entry.movedBranch}\u300D\u5728\u64CD\u4F5C\u540E\u53C8\u6709\u65B0\u63D0\u4EA4\uFF08\u5F53\u524D ${currentTipSha.slice(0, 7)}\uFF0C\u8BB0\u5F55 ${entry.resultSha.slice(0, 7)}\uFF09\uFF0C\u5DF2\u62D2\u7EDD\u81EA\u52A8\u56DE\u9000\uFF1B\u5982\u786E\u9700\u56DE\u9000\u8BF7\u5148\u5907\u4EFD\u6216\u4F7F\u7528\u7EC8\u7AEF\u3002`
+            );
+          }
+        }
+        if (!entry.prevDetached && entry.prevBranch && (prevDetached || entry.prevBranch !== prevBranch)) {
+          const prevRefRes = await runGit(
+            repoRoot,
+            ["rev-parse", "--verify", `refs/heads/${entry.prevBranch}`],
+            { allowFailure: true }
+          );
+          if (prevRefRes.code !== 0 || !prevRefRes.stdout.trim()) {
+            throw new Error(`\u5206\u652F\u300C${entry.prevBranch}\u300D\u5DF2\u4E0D\u5B58\u5728\u6216\u5DF2\u88AB\u91CD\u547D\u540D\uFF0C\u65E0\u6CD5\u5207\u56DE\u3002`);
+          }
+        }
+        const willResetCurrentBranch = Boolean(
+          entry.movedBranch && entry.prevBranchSha && !prevDetached && entry.movedBranch === prevBranch
+        );
+        const needsHeadChange = willResetCurrentBranch || entry.prevHeadSha !== prevHeadSha || entry.prevBranch !== prevBranch || entry.prevDetached !== prevDetached;
         if (needsHeadChange) {
           ensureCleanWorktree("\u64A4\u9500\u4E0A\u4E00\u6B65");
         }

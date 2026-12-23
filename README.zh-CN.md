@@ -50,6 +50,7 @@ src/ui/canvas.ts          交互画布、四向靠边自动滚屏、动画预演
 
 - 后端 Git 命令默认非交互执行（`GIT_TERMINAL_PROMPT=0`）。若系统尚未配置 SSH Key 或 Git Credential Manager，请在远程页配置 GitHub Token，或点「`>_ 终端`」手动登录一次。
 - 默认不提供 `force push`；遇到 `non-fast-forward` 拒绝时提示先 Pull。
+- 画布撤销（`撤销`）会校验目标分支尖端是否仍等于操作完成后记录的 `resultSha`；若操作后又有新提交、分支已被删除或重命名，或是缺少 `resultSha` 的旧版撤销记录，都会拒绝自动回退以防误丢提交。
 - 未配置 GitHub Token 时 API 限额为 60 次/小时；配置后提升至 5000 次/小时并可浏览私有仓库。**Token 默认不落盘**：在「Token」弹窗中填写的 token 只保存在内存里，仅当前会话有效。插件也会按以下顺序自动复用系统中已有的凭据：`GITHUB_TOKEN` 环境变量 → `gh auth token`（GitHub CLI）→ Git 凭据管理器（GCM / Keychain / libsecret）。只有在弹窗中勾选「记住到本机」时才会写入本机插件数据目录的 `secrets.json`（不进仓库、仅当前用户可读），且永远不会写入 `state.json`。
 - 自动远程 slug 识别（`extractGitHubSlug`）仅支持 `github.com` 地址，不自动识别自托管的 GitHub Enterprise 域名。
 - 在 Windows 上，Antigravity 插件扫描器会跳过 NTFS 目录联接（`mklink /J`），请使用真实目录复制。

@@ -600,3 +600,218 @@ describe("P3-3 localGraphOp repoPath fallback", () => {
     }
   });
 });
+
+describe("Task 1.1 undo_canvas_action tip verification", () => {
+  it("rejects undo after external commit on merged branch (before dirty check)", async () => {
+    const env = createTempEnv();
+    try {
+      git(env.repo, ["checkout", "-b", "feat-ext"]);
+      fs.writeFileSync(path.join(env.repo, "feat-ext.txt"), "feat\n", "utf8");
+      git(env.repo, ["add", "feat-ext.txt"]);
+      git(env.repo, ["commit", "-m", "feat-ext commit"]);
+      git(env.repo, ["checkout", "main"]);
+
+      await env.engine.runGitAction({
+        path: env.repo,
+        action: "merge",
+        target: "feat-ext",
+        noFf: true
+      });
+
+      // Add a new commit on top of the merge
+      fs.writeFileSync(path.join(env.repo, "after.txt"), "after\n", "utf8");
+      git(env.repo, ["add", "after.txt"]);
+      git(env.repo, ["commit", "-m", "commit after merge"]);
+      const tipAfterExternal = revParse(env.repo, "main");
+
+      // Also dirty a tracked file to prove tip check runs before ensureCleanWorktree
+      fs.writeFileSync(path.join(env.repo, "a.txt"), "dirty-after\n", "utf8");
+
+      await assert.rejects(
+        () =>
+          env.engine.runGitAction({
+            path: env.repo,
+            action: "undo_canvas_action"
+          }),
+        /又有新提交/
+      );
+      assert.equal(revParse(env.repo, "main"), tipAfterExternal);
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("undoes a normal merge and restores pre-merge SHA", async () => {
+    const env = createTempEnv();
+    try {
+      const preMergeSha = revParse(env.repo, "main");
+      git(env.repo, ["checkout", "-b", "feat-normal"]);
+      fs.writeFileSync(path.join(env.repo, "feat-normal.txt"), "feat\n", "utf8");
+      git(env.repo, ["add", "feat-normal.txt"]);
+      git(env.repo, ["commit", "-m", "feat-normal commit"]);
+      git(env.repo, ["checkout", "main"]);
+
+      await env.engine.runGitAction({
+        path: env.repo,
+        action: "merge",
+        target: "feat-normal",
+        noFf: true
+      });
+      assert.notEqual(revParse(env.repo, "main"), preMergeSha);
+
+      const undoRes = await env.engine.runGitAction({
+        path: env.repo,
+        action: "undo_canvas_action"
+      });
+      assert.equal(undoRes.payload.ok, true);
+      assert.equal(revParse(env.repo, "main"), preMergeSha);
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("undoes two consecutive merges sequentially", async () => {
+    const env = createTempEnv();
+    try {
+      const initialSha = revParse(env.repo, "main");
+
+      git(env.repo, ["checkout", "-b", "feat-1"]);
+      fs.writeFileSync(path.join(env.repo, "f1.txt"), "1\n", "utf8");
+      git(env.repo, ["add", "f1.txt"]);
+      git(env.repo, ["commit", "-m", "feat 1"]);
+
+      git(env.repo, ["checkout", "-b", "feat-2", initialSha]);
+      fs.writeFileSync(path.join(env.repo, "f2.txt"), "2\n", "utf8");
+      git(env.repo, ["add", "f2.txt"]);
+      git(env.repo, ["commit", "-m", "feat 2"]);
+
+      git(env.repo, ["checkout", "main"]);
+      await env.engine.runGitAction({ path: env.repo, action: "merge", target: "feat-1", noFf: true });
+      const afterFirstMergeSha = revParse(env.repo, "main");
+
+      await env.engine.runGitAction({ path: env.repo, action: "merge", target: "feat-2", noFf: true });
+      const afterSecondMergeSha = revParse(env.repo, "main");
+      assert.notEqual(afterSecondMergeSha, afterFirstMergeSha);
+
+      await env.engine.runGitAction({ path: env.repo, action: "undo_canvas_action" });
+      assert.equal(revParse(env.repo, "main"), afterFirstMergeSha);
+
+      await env.engine.runGitAction({ path: env.repo, action: "undo_canvas_action" });
+      assert.equal(revParse(env.repo, "main"), initialSha);
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("rejects undo when a non-current moved branch gained a new commit", async () => {
+    const env = createTempEnv();
+    try {
+      const firstSha = revParse(env.repo, "main");
+      git(env.repo, ["checkout", "-b", "side-move"]);
+      fs.writeFileSync(path.join(env.repo, "s1.txt"), "s1\n", "utf8");
+      git(env.repo, ["add", "s1.txt"]);
+      git(env.repo, ["commit", "-m", "side 1"]);
+      git(env.repo, ["checkout", "main"]);
+
+      await env.engine.runGitAction({
+        path: env.repo,
+        action: "move_branch",
+        target: "side-move",
+        startPoint: firstSha
+      });
+
+      git(env.repo, ["checkout", "side-move"]);
+      fs.writeFileSync(path.join(env.repo, "s2.txt"), "s2\n", "utf8");
+      git(env.repo, ["add", "s2.txt"]);
+      git(env.repo, ["commit", "-m", "side new commit"]);
+      const sideNewSha = revParse(env.repo, "side-move");
+      git(env.repo, ["checkout", "main"]);
+
+      await assert.rejects(
+        () =>
+          env.engine.runGitAction({
+            path: env.repo,
+            action: "undo_canvas_action"
+          }),
+        /又有新提交/
+      );
+      assert.equal(revParse(env.repo, "side-move"), sideNewSha);
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("rejects undo with clear error when moved branch was deleted", async () => {
+    const env = createTempEnv();
+    try {
+      const firstSha = revParse(env.repo, "main");
+      git(env.repo, ["checkout", "-b", "ephemeral"]);
+      fs.writeFileSync(path.join(env.repo, "e1.txt"), "e1\n", "utf8");
+      git(env.repo, ["add", "e1.txt"]);
+      git(env.repo, ["commit", "-m", "ephemeral 1"]);
+      git(env.repo, ["checkout", "main"]);
+
+      await env.engine.runGitAction({
+        path: env.repo,
+        action: "move_branch",
+        target: "ephemeral",
+        startPoint: firstSha
+      });
+
+      git(env.repo, ["branch", "-D", "ephemeral"]);
+
+      await assert.rejects(
+        () =>
+          env.engine.runGitAction({
+            path: env.repo,
+            action: "undo_canvas_action"
+          }),
+        /不存在|重命名/
+      );
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("rejects legacy undo entries missing resultSha without modifying branch", async () => {
+    const env = createTempEnv();
+    try {
+      const firstSha = revParse(env.repo, "main");
+      fs.writeFileSync(path.join(env.repo, "b.txt"), "b2\n", "utf8");
+      git(env.repo, ["add", "b.txt"]);
+      git(env.repo, ["commit", "-m", "second"]);
+      const secondSha = revParse(env.repo, "main");
+
+      const inspected = await env.engine.inspectLocalPath(env.repo);
+      assert.ok(inspected.repoId);
+      const snapshot = env.engine.getStateSnapshot();
+      snapshot.canvasUndoMap[inspected.repoId] = [
+        {
+          id: "legacy_1",
+          label: "旧版撤销记录",
+          action: "merge",
+          prevBranch: "main",
+          prevDetached: false,
+          prevHeadSha: firstSha,
+          movedBranch: "main",
+          prevBranchSha: firstSha,
+          createdAt: Date.now()
+        }
+      ];
+      fs.writeFileSync(path.join(env.dataDir, "state.json"), JSON.stringify(snapshot, null, 2), "utf8");
+
+      const reloaded = new GitWorkbenchEngine(env.dataDir);
+      await assert.rejects(
+        () =>
+          reloaded.runGitAction({
+            path: env.repo,
+            action: "undo_canvas_action"
+          }),
+        /resultSha|旧版本/
+      );
+      assert.equal(revParse(env.repo, "main"), secondSha);
+    } finally {
+      env.cleanup();
+    }
+  });
+});
