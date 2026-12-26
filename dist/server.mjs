@@ -38819,6 +38819,25 @@ function makeRepoId(repoRoot) {
   const hash2 = crypto.createHash("sha256").update(norm).digest("hex").slice(0, 12);
   return `repo_${hash2}`;
 }
+var STATE_LOCK_RETRY_MS = 50;
+var STATE_LOCK_MAX_RETRIES = 20;
+var STATE_LOCK_STALE_MS = 5e3;
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+function mergeRecentLists(primary, secondary, max = 15) {
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const item of [...primary, ...secondary]) {
+    if (typeof item !== "string" || !item) continue;
+    const key = process.platform === "win32" ? item.toLowerCase() : item;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+    if (out.length >= max) break;
+  }
+  return out;
+}
 function pushRecent(list, item, max = 15) {
   const normItem = process.platform === "win32" ? item.toLowerCase() : item;
   const filtered = list.filter((x) => (process.platform === "win32" ? x.toLowerCase() : x) !== normItem);
@@ -38932,6 +38951,7 @@ function readGitCredentialHelperToken() {
 var GitWorkbenchEngine = class {
   dataDir;
   stateFile;
+  stateLockFile;
   secretsFile;
   state;
   localBackend;
@@ -38943,6 +38963,7 @@ var GitWorkbenchEngine = class {
     const resolvedDir = typeof options === "string" ? path.resolve(options) : options?.dataDir ? path.resolve(options.dataDir) : parseDataDir();
     this.dataDir = resolvedDir;
     this.stateFile = path.join(this.dataDir, "state.json");
+    this.stateLockFile = path.join(this.dataDir, "state.json.lock");
     this.secretsFile = path.join(this.dataDir, "secrets.json");
     this.state = this.loadState();
     if (this.state.githubToken && !fs.existsSync(this.secretsFile)) {
@@ -38987,19 +39008,121 @@ var GitWorkbenchEngine = class {
   }
   /**
    * Write a JSON file that may contain user paths / secrets.
-   * - atomic: write to a temp file in the same directory, then rename
+   * - atomic: write to a unique temp file in the same directory, then rename (retrying transient Windows locks)
    * - private: 0o600 on POSIX; on Windows the file lives under the user profile ACL
    */
   writePrivateJson(file2, value) {
     fs.mkdirSync(path.dirname(file2), { recursive: true });
-    const tmp = `${file2}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(value, null, 2), { encoding: "utf8", mode: 384 });
-    fs.renameSync(tmp, file2);
+    const tmp = `${file2}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(value, null, 2), { encoding: "utf8", mode: 384 });
+      let lastRenameErr;
+      for (let attempt = 0; attempt <= 5; attempt++) {
+        try {
+          fs.renameSync(tmp, file2);
+          lastRenameErr = void 0;
+          break;
+        } catch (err) {
+          lastRenameErr = err;
+          if (attempt < 5 && (err?.code === "EPERM" || err?.code === "EBUSY" || err?.code === "EACCES")) {
+            sleepSync(20);
+            continue;
+          }
+          throw err;
+        }
+      }
+      if (lastRenameErr) throw lastRenameErr;
+    } catch (err) {
+      try {
+        fs.rmSync(tmp, { force: true });
+      } catch {
+      }
+      throw err;
+    }
     if (process.platform !== "win32") {
       try {
         fs.chmodSync(file2, 384);
       } catch {
       }
+    }
+  }
+  isStateLockStale(now) {
+    try {
+      const content = fs.readFileSync(this.stateLockFile, "utf8");
+      const parsed = JSON.parse(content);
+      if (typeof parsed?.createdAt === "number") {
+        return now - parsed.createdAt > STATE_LOCK_STALE_MS;
+      }
+    } catch (err) {
+      if (err?.code === "ENOENT") return false;
+    }
+    try {
+      const stat = fs.statSync(this.stateLockFile);
+      return now - stat.mtimeMs > STATE_LOCK_STALE_MS;
+    } catch {
+      return false;
+    }
+  }
+  withStateLock(fn) {
+    fs.mkdirSync(this.dataDir, { recursive: true });
+    for (let attempt = 0; attempt <= STATE_LOCK_MAX_RETRIES; attempt++) {
+      let fd;
+      try {
+        fd = fs.openSync(this.stateLockFile, "wx", 384);
+        fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, createdAt: Date.now() }), "utf8");
+        fs.closeSync(fd);
+        fd = void 0;
+      } catch (err) {
+        if (fd !== void 0) {
+          try {
+            fs.closeSync(fd);
+          } catch {
+          }
+          try {
+            fs.rmSync(this.stateLockFile, { force: true });
+          } catch {
+          }
+        }
+        if (err?.code !== "EEXIST") throw err;
+        if (this.isStateLockStale(Date.now())) {
+          try {
+            fs.rmSync(this.stateLockFile, { force: true });
+          } catch {
+          }
+          continue;
+        }
+        if (attempt < STATE_LOCK_MAX_RETRIES) {
+          sleepSync(STATE_LOCK_RETRY_MS);
+          continue;
+        }
+        throw new Error("Timed out waiting for state.json lock");
+      }
+      try {
+        return fn();
+      } finally {
+        try {
+          fs.rmSync(this.stateLockFile, { force: true });
+        } catch {
+        }
+      }
+    }
+    throw new Error("Timed out waiting for state.json lock");
+  }
+  readPersistedStateFromDisk() {
+    try {
+      if (!fs.existsSync(this.stateFile)) return void 0;
+      const raw = JSON.parse(fs.readFileSync(this.stateFile, "utf8"));
+      return {
+        activeMode: raw.activeMode === "remote" ? "remote" : "local",
+        activePath: typeof raw.activePath === "string" ? raw.activePath : void 0,
+        recentPaths: Array.isArray(raw.recentPaths) ? raw.recentPaths.filter((x) => typeof x === "string") : [],
+        activeRemote: typeof raw.activeRemote === "string" && raw.activeRemote ? raw.activeRemote : DEFAULT_REMOTES[0],
+        recentRemotes: Array.isArray(raw.recentRemotes) && raw.recentRemotes.length > 0 ? raw.recentRemotes.filter((x) => typeof x === "string") : [...DEFAULT_REMOTES],
+        repoIdMap: raw.repoIdMap && typeof raw.repoIdMap === "object" ? raw.repoIdMap : {},
+        canvasUndoMap: raw.canvasUndoMap && typeof raw.canvasUndoMap === "object" ? raw.canvasUndoMap : {}
+      };
+    } catch {
+      return void 0;
     }
   }
   readStoredToken() {
@@ -39024,11 +39147,27 @@ var GitWorkbenchEngine = class {
   }
   saveState(force = false) {
     try {
-      const { githubToken: _secret, ...persisted } = this.state;
-      const serialized = JSON.stringify(persisted, null, 2);
-      if (!force && serialized === this.lastSavedStateJson) return;
-      this.writePrivateJson(this.stateFile, persisted);
-      this.lastSavedStateJson = serialized;
+      const { githubToken: _secret, ...localPersisted } = this.state;
+      const localSerialized = JSON.stringify(localPersisted, null, 2);
+      if (!force && localSerialized === this.lastSavedStateJson) return;
+      this.withStateLock(() => {
+        const disk = this.readPersistedStateFromDisk();
+        const merged = {
+          activeMode: localPersisted.activeMode,
+          activePath: localPersisted.activePath,
+          recentPaths: disk ? mergeRecentLists(localPersisted.recentPaths, disk.recentPaths, 15) : localPersisted.recentPaths,
+          activeRemote: localPersisted.activeRemote,
+          recentRemotes: disk ? mergeRecentLists(localPersisted.recentRemotes, disk.recentRemotes, 15) : localPersisted.recentRemotes,
+          repoIdMap: disk ? { ...disk.repoIdMap, ...localPersisted.repoIdMap } : localPersisted.repoIdMap,
+          canvasUndoMap: disk ? { ...disk.canvasUndoMap, ...localPersisted.canvasUndoMap } : localPersisted.canvasUndoMap
+        };
+        this.writePrivateJson(this.stateFile, merged);
+        this.state.recentPaths = merged.recentPaths;
+        this.state.recentRemotes = merged.recentRemotes;
+        this.state.repoIdMap = merged.repoIdMap;
+        this.state.canvasUndoMap = merged.canvasUndoMap;
+        this.lastSavedStateJson = JSON.stringify(merged, null, 2);
+      });
     } catch {
     }
   }

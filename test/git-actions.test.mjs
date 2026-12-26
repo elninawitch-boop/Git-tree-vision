@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
+import { pathToFileURL } from "node:url";
 
 import { GitWorkbenchEngine, GIT_ACTION_NAMES } from "../.tmp-test/git-actions.mjs";
 
@@ -812,6 +813,110 @@ describe("Task 1.1 undo_canvas_action tip verification", () => {
       assert.equal(revParse(env.repo, "main"), secondSha);
     } finally {
       env.cleanup();
+    }
+  });
+});
+
+describe("Task 1.2 state.json cross-process write protection", () => {
+  it("merges concurrent-style writes from two engine instances without losing recentPaths or repoIdMap", async () => {
+    const envA = createTempEnv();
+    const envB = createTempEnv();
+    try {
+      const sharedDataDir = path.join(envA.root, "shared-data");
+      fs.mkdirSync(sharedDataDir, { recursive: true });
+
+      const engineA = new GitWorkbenchEngine(sharedDataDir);
+      const engineB = new GitWorkbenchEngine(sharedDataDir);
+
+      const resA = await engineA.inspectLocalPath(envA.repo);
+      const resB = await engineB.inspectLocalPath(envB.repo);
+
+      assert.ok(resA.repoId && resB.repoId);
+      const onDisk = JSON.parse(fs.readFileSync(path.join(sharedDataDir, "state.json"), "utf8"));
+      assert.ok(onDisk.recentPaths.includes(resA.resolvedPath));
+      assert.ok(onDisk.recentPaths.includes(resB.resolvedPath));
+      assert.equal(onDisk.repoIdMap[resA.repoId], resA.resolvedPath);
+      assert.equal(onDisk.repoIdMap[resB.repoId], resB.resolvedPath);
+      assert.equal(onDisk.githubToken, undefined);
+      assert.equal(fs.existsSync(engineA.stateLockFile), false);
+    } finally {
+      envA.cleanup();
+      envB.cleanup();
+    }
+  });
+
+  it("takes over a stale state.json.lock older than 5 seconds", async () => {
+    const env = createTempEnv();
+    try {
+      fs.mkdirSync(env.dataDir, { recursive: true });
+      fs.writeFileSync(
+        env.engine.stateLockFile,
+        JSON.stringify({ pid: 999999, createdAt: Date.now() - 10_000 }),
+        "utf8"
+      );
+
+      const res = await env.engine.inspectLocalPath(env.repo);
+      assert.ok(res.repoId);
+
+      const onDisk = JSON.parse(fs.readFileSync(env.engine.stateFile, "utf8"));
+      assert.ok(onDisk.recentPaths.includes(res.resolvedPath));
+      assert.equal(onDisk.repoIdMap[res.repoId], res.resolvedPath);
+      assert.equal(fs.existsSync(env.engine.stateLockFile), false);
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("serializes concurrent cross-process writes via spawn without corrupting state.json", async () => {
+    const env1 = createTempEnv();
+    const env2 = createTempEnv();
+    const env3 = createTempEnv();
+    try {
+      const sharedDataDir = path.join(env1.root, "shared-xproc");
+      fs.mkdirSync(sharedDataDir, { recursive: true });
+      const moduleUrl = pathToFileURL(path.resolve(process.cwd(), ".tmp-test", "git-actions.mjs")).href;
+
+      const childScript = [
+        'import { GitWorkbenchEngine } from "' + moduleUrl + '";',
+        "const engine = new GitWorkbenchEngine(process.env.GTV_CHILD_DATADIR);",
+        "await engine.inspectLocalPath(process.env.GTV_CHILD_REPO);"
+      ].join("\n");
+
+      const runChild = (repoDir) =>
+        new Promise((resolve, reject) => {
+          const child = spawn(process.execPath, ["--input-type=module", "-e", childScript], {
+            env: {
+              ...process.env,
+              GTV_CHILD_DATADIR: sharedDataDir,
+              GTV_CHILD_REPO: repoDir
+            },
+            stdio: ["ignore", "pipe", "pipe"]
+          });
+          let stderr = "";
+          child.stderr.on("data", (chunk) => {
+            stderr += String(chunk);
+          });
+          child.on("error", reject);
+          child.on("close", (code) => {
+            if (code === 0) resolve();
+            else reject(new Error(`child exited ${code}: ${stderr}`));
+          });
+        });
+
+      const parentEngine = new GitWorkbenchEngine(sharedDataDir);
+      await Promise.all([runChild(env1.repo), runChild(env2.repo), parentEngine.inspectLocalPath(env3.repo)]);
+
+      const onDisk = JSON.parse(fs.readFileSync(path.join(sharedDataDir, "state.json"), "utf8"));
+      assert.equal(onDisk.githubToken, undefined);
+      assert.equal(Object.keys(onDisk.repoIdMap).length, 3);
+      assert.ok(onDisk.recentPaths.includes(path.resolve(env1.repo)));
+      assert.ok(onDisk.recentPaths.includes(path.resolve(env2.repo)));
+      assert.ok(onDisk.recentPaths.includes(path.resolve(env3.repo)));
+      assert.equal(fs.existsSync(parentEngine.stateLockFile), false);
+    } finally {
+      env1.cleanup();
+      env2.cleanup();
+      env3.cleanup();
     }
   });
 });
