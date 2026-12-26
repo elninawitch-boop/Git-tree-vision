@@ -169,17 +169,18 @@ select, .icon-button {
 }
 .lane-dot {
   flex: none;
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   background: var(--lane-color, var(--wgg-faint));
   box-sizing: border-box;
 }
 .row.is-head .lane-dot {
-  width: 7px;
-  height: 7px;
+  /* Keep the same 8px footprint as normal rows so commit messages never shift horizontally. */
+  width: 8px;
+  height: 8px;
   background: var(--wgg-bg);
-  border: 1.8px solid var(--lane-color, var(--wgg-accent));
+  border: 2px solid var(--lane-color, var(--wgg-accent));
 }
 .row.merge:not(.is-head) .lane-dot {
   background: color-mix(in srgb, var(--lane-color, var(--wgg-faint)) 22%, var(--wgg-bg));

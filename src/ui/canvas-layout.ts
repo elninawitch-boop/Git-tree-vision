@@ -132,41 +132,42 @@ export function layoutCanvasGraph(data: CanvasData): {
   }
 
   const localBranchTipOids = new Set(data.localBranches.map((b) => b.sha).filter(Boolean));
+  // Match the branch part after the remote name exactly so local "fix" does not match "origin/team/fix",
+  // while local "team/fix" still matches "origin/team/fix".
   const hasRemoteFor = (branchName: string): boolean =>
-    data.remoteBranches.some((r) => r.name.endsWith(`/${branchName}`));
+    Boolean(branchName) &&
+    data.remoteBranches.some((r) => {
+      const slash = r.name.indexOf("/");
+      return slash >= 0 && r.name.slice(slash + 1) === branchName;
+    });
 
-  // Track occupied (col) ranges per lane so non-overlapping short branches can share lanes cleanly
-  const laneRanges = new Map<number, Array<{ minCol: number; maxCol: number }>>();
-  laneRanges.set(
+  // Track exact occupied columns per lane so merge-induced column gaps stay reusable.
+  const laneCols = new Map<number, Set<number>>();
+  laneCols.set(
     0,
-    ordered
-      .filter((c) => primarySpine.has(c.oid))
-      .map((c) => {
-        const col = colMap.get(c.oid) ?? 0;
-        return { minCol: col, maxCol: col };
-      })
+    new Set(ordered.filter((c) => primarySpine.has(c.oid)).map((c) => colMap.get(c.oid) ?? 0))
   );
 
-  const isLaneFree = (lane: number, minCol: number, maxCol: number): boolean => {
-    const spans = laneRanges.get(lane);
-    if (!spans) return true;
-    return !spans.some((s) => !(maxCol < s.minCol || minCol > s.maxCol));
+  const isLaneFree = (lane: number, cols: number[]): boolean => {
+    const occupied = laneCols.get(lane);
+    if (!occupied) return true;
+    return !cols.some((col) => occupied.has(col));
   };
 
   const assignChain = (tip: string, isNamedBranchChain: boolean): void => {
     if (!tip || !byOid.has(tip) || laneMap.has(tip)) return;
+    // Walk down to the first already-assigned commit (lane 0 spine or an earlier-priority branch).
+    // Do NOT break at other local branch tips: a bookmark pointing mid-chain must not slice a
+    // continuation branch's first-parent line and force it onto a new lane.
     const chain: string[] = [];
     let cur: string | undefined = tip;
     while (cur && byOid.has(cur) && !laneMap.has(cur)) {
-      if (cur !== tip && localBranchTipOids.has(cur)) break;
       chain.push(cur);
       cur = byOid.get(cur)?.parents[0];
     }
     if (chain.length === 0) return;
 
     const cols = chain.map((id) => colMap.get(id) ?? 0);
-    const minCol = Math.min(...cols);
-    const maxCol = Math.max(...cols);
 
     const oldestInChain = chain[chain.length - 1]!;
     const baseParentOid = byOid.get(oldestInChain)?.parents[0];
@@ -182,13 +183,13 @@ export function layoutCanvasGraph(data: CanvasData): {
     }
 
     let chosen = 1;
-    while (forbiddenLanes.has(chosen) || !isLaneFree(chosen, minCol, maxCol)) {
+    while (forbiddenLanes.has(chosen) || !isLaneFree(chosen, cols)) {
       chosen++;
     }
 
-    const existing = laneRanges.get(chosen) ?? [];
-    existing.push({ minCol, maxCol });
-    laneRanges.set(chosen, existing);
+    const occupied = laneCols.get(chosen) ?? new Set<number>();
+    for (const col of cols) occupied.add(col);
+    laneCols.set(chosen, occupied);
 
     for (const id of chain) {
       laneMap.set(id, chosen);
@@ -196,20 +197,21 @@ export function layoutCanvasGraph(data: CanvasData): {
     }
   };
 
-  // Order non-spine local branches ancestor-first so parent branches (e.g. fix) claim lanes
-  // before child branches (e.g. vision).
+  // Claim lanes in priority order: branches with a matching remote counterpart first (stable base
+  // branches like fix before unpushed feature branches), then the currently checked-out branch
+  // before dormant branches, then ancestor-first by tip column, then name for determinism.
   const orderedNonSpineBranches = data.localBranches
     .filter((b) => b.name !== spineBranch?.name && b.sha && byOid.has(b.sha))
     .slice()
     .sort((a, b) => {
-      const colDiff = (colMap.get(a.sha) ?? 0) - (colMap.get(b.sha) ?? 0);
-      if (colDiff !== 0) return colDiff;
       const aHasRemote = hasRemoteFor(a.name) ? 0 : 1;
       const bHasRemote = hasRemoteFor(b.name) ? 0 : 1;
       if (aHasRemote !== bHasRemote) return aHasRemote - bHasRemote;
-      const aIsCurrent = a.name === data.currentBranch ? 1 : 0;
-      const bIsCurrent = b.name === data.currentBranch ? 1 : 0;
+      const aIsCurrent = a.name === data.currentBranch ? 0 : 1;
+      const bIsCurrent = b.name === data.currentBranch ? 0 : 1;
       if (aIsCurrent !== bIsCurrent) return aIsCurrent - bIsCurrent;
+      const colDiff = (colMap.get(a.sha) ?? 0) - (colMap.get(b.sha) ?? 0);
+      if (colDiff !== 0) return colDiff;
       return a.name.localeCompare(b.name);
     });
 
@@ -276,19 +278,19 @@ export function layoutCanvasGraph(data: CanvasData): {
 
     if (shouldForkWorktree) {
       let candidate = 1;
-      while (candidate === headNode.lane || !isLaneFree(candidate, wtCol, wtCol)) {
+      while (candidate === headNode.lane || !isLaneFree(candidate, [wtCol])) {
         candidate++;
       }
       wtLane = candidate;
       wtColourIdx = candidate;
       isForkedWorktree = true;
-      const existing = laneRanges.get(wtLane) ?? [];
-      existing.push({ minCol: wtCol, maxCol: wtCol });
-      laneRanges.set(wtLane, existing);
     }
 
     while (occupiedGrid.has(`${wtCol}:${wtLane}`)) wtCol++;
     occupiedGrid.add(`${wtCol}:${wtLane}`);
+    const wtOccupied = laneCols.get(wtLane) ?? new Set<number>();
+    wtOccupied.add(wtCol);
+    laneCols.set(wtLane, wtOccupied);
 
     const wtNode: PositionedNode = {
       commit: {

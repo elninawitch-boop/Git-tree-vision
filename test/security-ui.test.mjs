@@ -201,6 +201,115 @@ describe("Canvas branch lane separation", () => {
     assert.equal(wtNode.lane, 0);
     assert.equal(wtNode.isForkedWorktree, false);
   });
+
+  it("keeps continuation branch (fix) chain together on lane 1 when a stale child label (vision) points mid-chain", () => {
+    const layout = layoutCanvasGraph({
+      repoId: "r1",
+      repoName: "demo",
+      resolvedPath: "/demo",
+      currentBranch: "fix",
+      detachedHead: false,
+      headSha: "f3",
+      commits: [
+        makeCommit("f3", ["f2"], "fix 3"),
+        makeCommit("f2", ["f1"], "fix 2"),
+        makeCommit("f1", ["m1"], "fix 1"),
+        makeCommit("m1", [], "main root")
+      ],
+      localBranches: [
+        { name: "main", sha: "m1" },
+        { name: "fix", sha: "f3" },
+        { name: "vision", sha: "f2" }
+      ],
+      remoteBranches: [],
+      tags: [],
+      inProgress: { kind: null, conflictedFiles: [] },
+      undoTop: null
+    });
+
+    assert.equal(layout.nodeMap.get("m1").lane, 0);
+    assert.equal(layout.nodeMap.get("f1").lane, 1);
+    assert.equal(layout.nodeMap.get("f2").lane, 1);
+    assert.equal(layout.nodeMap.get("f3").lane, 1);
+    assert.equal(layout.nodeMap.get("f1").colourIdx, 1);
+    assert.equal(layout.nodeMap.get("f3").colourIdx, 1);
+  });
+
+  it("prioritizes the checked-out branch over a dormant unpushed sibling sharing the same fork base", () => {
+    const baseData = {
+      repoId: "r1",
+      repoName: "demo",
+      resolvedPath: "/demo",
+      detachedHead: false,
+      commits: [
+        makeCommit("v1", ["f2"], "vision 1"),
+        makeCommit("f3", ["f2"], "fix 3"),
+        makeCommit("f2", ["m1"], "base"),
+        makeCommit("m1", [], "main root")
+      ],
+      localBranches: [
+        { name: "main", sha: "m1" },
+        { name: "fix", sha: "f3" },
+        { name: "vision", sha: "v1" }
+      ],
+      remoteBranches: [],
+      tags: [],
+      inProgress: { kind: null, conflictedFiles: [] },
+      undoTop: null
+    };
+
+    const onFix = layoutCanvasGraph({ ...baseData, currentBranch: "fix", headSha: "f3" });
+    assert.equal(onFix.nodeMap.get("f3").lane, 1);
+    assert.equal(onFix.nodeMap.get("f2").lane, 1);
+    assert.equal(onFix.nodeMap.get("v1").lane, 2);
+
+    const onVision = layoutCanvasGraph({ ...baseData, currentBranch: "vision", headSha: "v1" });
+    assert.equal(onVision.nodeMap.get("v1").lane, 1);
+    assert.equal(onVision.nodeMap.get("f2").lane, 1);
+    assert.equal(onVision.nodeMap.get("f3").lane, 2);
+  });
+
+  it("matches remote branches by branch name rather than path suffix", () => {
+    const baseData = {
+      repoId: "r1",
+      repoName: "demo",
+      resolvedPath: "/demo",
+      detachedHead: false,
+      headSha: "h",
+      workingTree: { staged: 0, modified: 1, untracked: 0, total: 1, stashCount: 0 },
+      commits: [makeCommit("h", ["m1"], "shared tip"), makeCommit("m1", [], "main root")],
+      tags: [],
+      inProgress: { kind: null, conflictedFiles: [] },
+      undoTop: null
+    };
+
+    // Local "fix" only has "origin/team/fix" remotely — it must NOT be treated as remote-tracked.
+    const unpushedFix = layoutCanvasGraph({
+      ...baseData,
+      currentBranch: "fix",
+      localBranches: [
+        { name: "main", sha: "m1" },
+        { name: "fix", sha: "h" },
+        { name: "other", sha: "h" }
+      ],
+      remoteBranches: [{ name: "origin/team/fix", sha: "h" }]
+    });
+    assert.equal(unpushedFix.nodeMap.get("__WORKTREE__").isForkedWorktree, true);
+
+    // Local "team/fix" DOES match "origin/team/fix" and keeps WORKTREE on its lane.
+    const nestedFix = layoutCanvasGraph({
+      ...baseData,
+      currentBranch: "team/fix",
+      localBranches: [
+        { name: "main", sha: "m1" },
+        { name: "team/fix", sha: "h" },
+        { name: "other", sha: "h" }
+      ],
+      remoteBranches: [{ name: "origin/team/fix", sha: "h" }]
+    });
+    assert.equal(nestedFix.nodeMap.get("__WORKTREE__").isForkedWorktree, false);
+    assert.equal(nestedFix.nodeMap.get("__WORKTREE__").lane, nestedFix.nodeMap.get("h").lane);
+  });
 });
 
 describe("Graph description lane dot indicator", () => {
@@ -212,5 +321,20 @@ describe("Graph description lane dot indicator", () => {
     assert.match(src, /\.lane-dot\s*\{/);
     assert.match(src, /row\.style\.setProperty\("--lane-color",\s*laneColour\)/);
     assert.match(src, /<div class="subject"[^>]*><span class="lane-dot"/);
+  });
+
+  it("uses lane colour palette and keeps a fixed 8px dot footprint on HEAD rows", () => {
+    const src = fs.readFileSync(
+      path.join(rootDir, "vendor/web-git-graph/web/src/web-component.ts"),
+      "utf8"
+    );
+    assert.match(src, /PALETTE\[node\.colour % PALETTE\.length\]/);
+    const dotBlock = src.match(/\.lane-dot\s*\{([^}]*)\}/);
+    const headDotBlock = src.match(/\.row\.is-head \.lane-dot\s*\{([^}]*)\}/);
+    assert.ok(dotBlock && headDotBlock);
+    assert.match(dotBlock[1], /width:\s*8px/);
+    assert.match(dotBlock[1], /height:\s*8px/);
+    assert.match(headDotBlock[1], /width:\s*8px/);
+    assert.match(headDotBlock[1], /height:\s*8px/);
   });
 });
