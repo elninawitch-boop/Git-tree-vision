@@ -1,0 +1,129 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { z } from "zod";
+
+import {
+  gitGraphHistoryQuerySchema,
+  gitGraphRevisionSchema,
+  localGraphOpInputSchema,
+  remoteGitHubInputSchema
+} from "../.tmp-test/mcp-schemas.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, "..");
+
+const SHA1 = "a".repeat(40);
+const SHA256 = "b".repeat(64);
+const localSchema = z.object(localGraphOpInputSchema);
+const remoteSchema = z.object(remoteGitHubInputSchema);
+
+describe("Task 1.5 MCP Zod schemas", () => {
+  it("contains zero z.any() in src/server.ts and src/mcp-schemas.ts", () => {
+    for (const rel of ["src/server.ts", "src/mcp-schemas.ts"]) {
+      const content = fs.readFileSync(path.join(rootDir, rel), "utf8");
+      assert.equal(/z\.any\s*\(/.test(content), false, `Found z.any() in ${rel}`);
+    }
+  });
+
+  it("validates gitGraphRevisionSchema strictly against protocol schema", () => {
+    assert.deepEqual(gitGraphRevisionSchema.parse({ kind: "commit", oid: SHA1 }), { kind: "commit", oid: SHA1 });
+    assert.deepEqual(gitGraphRevisionSchema.parse({ kind: "commit", oid: SHA256 }), { kind: "commit", oid: SHA256 });
+    assert.deepEqual(gitGraphRevisionSchema.parse({ kind: "commit", oid: "__WORKTREE__" }), {
+      kind: "commit",
+      oid: "__WORKTREE__"
+    });
+    assert.deepEqual(gitGraphRevisionSchema.parse({ kind: "stash", oid: SHA1 }), { kind: "stash", oid: SHA1 });
+    assert.deepEqual(gitGraphRevisionSchema.parse({ kind: "working-tree" }), { kind: "working-tree" });
+
+    assert.equal(gitGraphRevisionSchema.safeParse({ oid: SHA1 }).success, false);
+    assert.equal(gitGraphRevisionSchema.safeParse({ kind: "commit", oid: "not-a-sha" }).success, false);
+    assert.equal(gitGraphRevisionSchema.safeParse({ kind: "commit", oid: "abc1234" }).success, false);
+    assert.equal(gitGraphRevisionSchema.safeParse({ kind: "tag", oid: SHA1 }).success, false);
+    assert.equal(gitGraphRevisionSchema.safeParse({ kind: "working-tree", extra: true }).success, false);
+  });
+
+  it("validates gitGraphHistoryQuerySchema and preserves unknown extra keys", () => {
+    const parsed = gitGraphHistoryQuerySchema.parse({
+      repositoryId: "repo_123",
+      refs: ["main"],
+      cursor: "cur_1",
+      limit: 200,
+      includeWorkingTree: true,
+      futureField: "keep-me"
+    });
+    assert.equal(parsed.futureField, "keep-me");
+    assert.equal(gitGraphHistoryQuerySchema.safeParse({ limit: 0 }).success, false);
+    assert.equal(gitGraphHistoryQuerySchema.safeParse({ limit: 201 }).success, false);
+  });
+
+  it("validates localGraphOpInputSchema bounds and revision shapes", () => {
+    assert.equal(
+      localSchema.safeParse({ op: "history", repositoryId: "repo_1", query: { limit: 200 } }).success,
+      true
+    );
+    assert.equal(
+      localSchema.safeParse({ op: "details", repositoryId: "repo_1", revision: { kind: "commit", oid: SHA1 } }).success,
+      true
+    );
+    assert.equal(
+      localSchema.safeParse({
+        op: "compare",
+        repositoryId: "repo_1",
+        base: { kind: "commit", oid: SHA1 },
+        head: { kind: "working-tree" }
+      }).success,
+      true
+    );
+    assert.equal(
+      localSchema.safeParse({
+        op: "diff",
+        repositoryId: "repo_1",
+        base: { kind: "commit", oid: SHA1 },
+        head: { kind: "commit", oid: SHA1 },
+        path: "README.md",
+        context: 3
+      }).success,
+      true
+    );
+    assert.equal(
+      localSchema.safeParse({ op: "rich_diff", repositoryId: "repo_1", base: "main", head: SHA1 }).success,
+      true
+    );
+
+    assert.equal(localSchema.safeParse({ op: "history", repositoryId: "" }).success, false);
+    assert.equal(
+      localSchema.safeParse({ op: "details", repositoryId: "repo_1", revision: { oid: SHA1 } }).success,
+      false
+    );
+    assert.equal(
+      localSchema.safeParse({ op: "details", repositoryId: "repo_1", revision: { kind: "commit", oid: "bad" } })
+        .success,
+      false
+    );
+    assert.equal(localSchema.safeParse({ op: "diff", repositoryId: "repo_1", context: 21 }).success, false);
+    assert.equal(localSchema.safeParse({ op: "diff", repositoryId: "repo_1", context: -1 }).success, false);
+    assert.equal(localSchema.safeParse({ op: "canvas_data", repositoryId: "repo_1", limit: 0 }).success, false);
+    assert.equal(localSchema.safeParse({ op: "canvas_data", repositoryId: "repo_1", limit: 201 }).success, false);
+  });
+
+  it("validates remoteGitHubInputSchema bounds and revision shapes", () => {
+    assert.equal(
+      remoteSchema.safeParse({ op: "graph_details", repo: "a/b", revision: { kind: "commit", oid: SHA1 } }).success,
+      true
+    );
+    assert.equal(remoteSchema.safeParse({ op: "commit_diff", repo: "a/b", base: "main", head: "HEAD" }).success, true);
+    assert.equal(remoteSchema.safeParse({ op: "commits_feed", repo: "a/b", page: 1, perPage: 25 }).success, true);
+    assert.equal(remoteSchema.safeParse({ op: "save_token", token: "ghp_x", persist: false }).success, true);
+
+    assert.equal(
+      remoteSchema.safeParse({ op: "graph_details", repo: "a/b", revision: { kind: "commit", oid: "short" } }).success,
+      false
+    );
+    assert.equal(remoteSchema.safeParse({ op: "commits_feed", repo: "a/b", page: 0 }).success, false);
+    assert.equal(remoteSchema.safeParse({ op: "commits_feed", repo: "a/b", perPage: 4 }).success, false);
+    assert.equal(remoteSchema.safeParse({ op: "commits_feed", repo: "a/b", perPage: 51 }).success, false);
+  });
+});

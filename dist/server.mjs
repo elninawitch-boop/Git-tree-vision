@@ -40673,6 +40673,57 @@ ${res.stderr}`, usedToken, usedBasicAuth);
   }
 };
 
+// src/mcp-schemas.ts
+var GIT_GRAPH_OID_RE = /^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64}|__WORKTREE__)$/;
+var gitGraphOidSchema = external_exports.string().regex(GIT_GRAPH_OID_RE, "Invalid GitGraph revision OID");
+var gitGraphRevisionSchema = external_exports.discriminatedUnion("kind", [
+  external_exports.object({ kind: external_exports.literal("commit"), oid: gitGraphOidSchema }).strict(),
+  external_exports.object({ kind: external_exports.literal("stash"), oid: gitGraphOidSchema }).strict(),
+  external_exports.object({ kind: external_exports.literal("working-tree") }).strict()
+]);
+var gitGraphRevisionOrRefSchema = external_exports.union([
+  gitGraphRevisionSchema,
+  external_exports.string().trim().min(1)
+]);
+var gitGraphHistoryQuerySchema = external_exports.object({
+  repositoryId: external_exports.string().min(1).optional(),
+  ref: external_exports.string().min(1).optional(),
+  refs: external_exports.array(external_exports.string().min(1)).optional(),
+  cursor: external_exports.string().optional(),
+  limit: external_exports.number().int().min(1).max(200).optional(),
+  includeWorkingTree: external_exports.boolean().optional()
+}).passthrough();
+var localGraphOpInputSchema = {
+  op: external_exports.enum(LOCAL_GRAPH_OP_NAMES),
+  repositoryId: external_exports.string().min(1),
+  repoPath: external_exports.string().optional(),
+  query: gitGraphHistoryQuerySchema.optional(),
+  revision: gitGraphRevisionSchema.optional(),
+  base: gitGraphRevisionOrRefSchema.optional(),
+  head: gitGraphRevisionOrRefSchema.optional(),
+  path: external_exports.string().optional(),
+  context: external_exports.number().int().min(0).max(20).optional(),
+  limit: external_exports.number().int().min(1).max(200).optional()
+};
+var remoteGitHubInputSchema = {
+  op: external_exports.enum(REMOTE_GITHUB_OP_NAMES),
+  repo: external_exports.string().optional(),
+  resetCache: external_exports.boolean().optional(),
+  query: gitGraphHistoryQuerySchema.optional(),
+  revision: gitGraphRevisionSchema.optional(),
+  base: gitGraphRevisionOrRefSchema.optional(),
+  head: gitGraphRevisionOrRefSchema.optional(),
+  path: external_exports.string().optional(),
+  sha: external_exports.string().optional(),
+  ref: external_exports.string().optional(),
+  page: external_exports.number().int().min(1).optional(),
+  perPage: external_exports.number().int().min(5).max(50).optional(),
+  token: external_exports.string().optional(),
+  persist: external_exports.boolean().optional().describe(
+    "Only for op='save_token': when true, persist the token to secrets.json (0600). Default false keeps it in memory for this session only."
+  )
+};
+
 // src/server.ts
 configureGitProcessEnv();
 var __dirname = path2.dirname(fileURLToPath(import.meta.url));
@@ -40799,7 +40850,7 @@ K3(
     title: "Select Local Path",
     description: "Switch active local path and inspect its Git branches, remotes, and status.",
     inputSchema: {
-      path: external_exports.string()
+      path: external_exports.string().min(1)
     },
     _meta: APP_ONLY_META
   },
@@ -40817,18 +40868,7 @@ K3(
   {
     title: "Local Web Git Graph Operation",
     description: "Execute read-only history/details/compare/diff/canvas queries against LocalGitBackend.",
-    inputSchema: {
-      op: external_exports.enum(LOCAL_GRAPH_OP_NAMES),
-      repositoryId: external_exports.string(),
-      repoPath: external_exports.string().optional(),
-      query: external_exports.any().optional(),
-      revision: external_exports.any().optional(),
-      base: external_exports.any().optional(),
-      head: external_exports.any().optional(),
-      path: external_exports.string().optional(),
-      context: external_exports.number().optional(),
-      limit: external_exports.number().optional()
-    },
+    inputSchema: localGraphOpInputSchema,
     _meta: APP_ONLY_META
   },
   async (args) => {
@@ -40846,7 +40886,7 @@ K3(
     title: "Run Local Git Operation",
     description: "Execute safe local Git branch/sync/stash/canvas actions.",
     inputSchema: {
-      path: external_exports.string(),
+      path: external_exports.string().min(1),
       action: external_exports.enum(GIT_ACTION_NAMES),
       target: external_exports.string().optional(),
       startPoint: external_exports.string().optional(),
@@ -40877,24 +40917,7 @@ K3(
   {
     title: "Remote GitHub Repository Operations",
     description: "Query GitHub remote repositories for swimlane graph (GIS-Info/web-git-graph) as well as rich Commit Lists and Commit/Branch Diffs (apigene/mcp-apps).",
-    inputSchema: {
-      op: external_exports.enum(REMOTE_GITHUB_OP_NAMES),
-      repo: external_exports.string().optional(),
-      resetCache: external_exports.boolean().optional(),
-      query: external_exports.any().optional(),
-      revision: external_exports.any().optional(),
-      base: external_exports.any().optional(),
-      head: external_exports.any().optional(),
-      path: external_exports.string().optional(),
-      sha: external_exports.string().optional(),
-      ref: external_exports.string().optional(),
-      page: external_exports.number().optional(),
-      perPage: external_exports.number().optional(),
-      token: external_exports.string().optional(),
-      persist: external_exports.boolean().optional().describe(
-        "Only for op='save_token': when true, persist the token to secrets.json (0600). Default false keeps it in memory for this session only."
-      )
-    },
+    inputSchema: remoteGitHubInputSchema,
     _meta: APP_ONLY_META
   },
   async (args) => {

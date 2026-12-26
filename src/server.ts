@@ -16,10 +16,9 @@ import {
   configureGitProcessEnv,
   GIT_ACTION_NAMES,
   GitWorkbenchEngine,
-  LOCAL_GRAPH_OP_NAMES,
-  parseDataDir,
-  REMOTE_GITHUB_OP_NAMES
+  parseDataDir
 } from "./core/git-actions";
+import { localGraphOpInputSchema, remoteGitHubInputSchema } from "./mcp-schemas";
 
 export {
   GitWorkbenchEngine,
@@ -175,7 +174,7 @@ registerAppTool(
     title: "Select Local Path",
     description: "Switch active local path and inspect its Git branches, remotes, and status.",
     inputSchema: {
-      path: z.string()
+      path: z.string().min(1)
     },
     _meta: APP_ONLY_META
   },
@@ -194,18 +193,7 @@ registerAppTool(
   {
     title: "Local Web Git Graph Operation",
     description: "Execute read-only history/details/compare/diff/canvas queries against LocalGitBackend.",
-    inputSchema: {
-      op: z.enum(LOCAL_GRAPH_OP_NAMES),
-      repositoryId: z.string(),
-      repoPath: z.string().optional(),
-      query: z.any().optional(),
-      revision: z.any().optional(),
-      base: z.any().optional(),
-      head: z.any().optional(),
-      path: z.string().optional(),
-      context: z.number().optional(),
-      limit: z.number().optional()
-    },
+    inputSchema: localGraphOpInputSchema,
     _meta: APP_ONLY_META
   },
   async (args) => {
@@ -224,7 +212,7 @@ registerAppTool(
     title: "Run Local Git Operation",
     description: "Execute safe local Git branch/sync/stash/canvas actions.",
     inputSchema: {
-      path: z.string(),
+      path: z.string().min(1),
       action: z.enum(GIT_ACTION_NAMES),
       target: z.string().optional(),
       startPoint: z.string().optional(),
@@ -257,27 +245,7 @@ registerAppTool(
     title: "Remote GitHub Repository Operations",
     description:
       "Query GitHub remote repositories for swimlane graph (GIS-Info/web-git-graph) as well as rich Commit Lists and Commit/Branch Diffs (apigene/mcp-apps).",
-    inputSchema: {
-      op: z.enum(REMOTE_GITHUB_OP_NAMES),
-      repo: z.string().optional(),
-      resetCache: z.boolean().optional(),
-      query: z.any().optional(),
-      revision: z.any().optional(),
-      base: z.any().optional(),
-      head: z.any().optional(),
-      path: z.string().optional(),
-      sha: z.string().optional(),
-      ref: z.string().optional(),
-      page: z.number().optional(),
-      perPage: z.number().optional(),
-      token: z.string().optional(),
-      persist: z
-        .boolean()
-        .optional()
-        .describe(
-          "Only for op='save_token': when true, persist the token to secrets.json (0600). Default false keeps it in memory for this session only."
-        )
-    },
+    inputSchema: remoteGitHubInputSchema,
     _meta: APP_ONLY_META
   },
   async (args) => {

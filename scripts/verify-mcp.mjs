@@ -64,7 +64,48 @@ try {
     name: "app_local_graph_op",
     arguments: { op: "history", repositoryId: bundle.local.repoId }
   });
-  console.log("History commits count:", histRes.structuredContent.data.commits.length);
+  const commits = histRes.structuredContent.data.commits;
+  console.log("History commits count:", commits.length);
+  const firstOid = commits[0]?.oid;
+  if (!firstOid) throw new Error("Expected at least one commit from history");
+
+  const detailsRes = await client.callTool({
+    name: "app_local_graph_op",
+    arguments: { op: "details", repositoryId: bundle.local.repoId, revision: { kind: "commit", oid: firstOid } }
+  });
+  if (detailsRes.isError) throw new Error("Valid details call failed");
+
+  const richDiffRes = await client.callTool({
+    name: "app_local_graph_op",
+    arguments: { op: "rich_diff", repositoryId: bundle.local.repoId, head: firstOid }
+  });
+  if (richDiffRes.isError) throw new Error("Valid rich_diff call failed");
+
+  const expectRejected = async (label, args) => {
+    try {
+      const res = await client.callTool({ name: "app_local_graph_op", arguments: args });
+      if (!res.isError) throw new Error(`Expected rejection for ${label}, but succeeded`);
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith("Expected rejection for")) throw err;
+    }
+    console.log("Rejected invalid MCP args as expected:", label);
+  };
+
+  await expectRejected("revision missing kind", {
+    op: "details",
+    repositoryId: bundle.local.repoId,
+    revision: { oid: firstOid }
+  });
+  await expectRejected("revision bad oid", {
+    op: "details",
+    repositoryId: bundle.local.repoId,
+    revision: { kind: "commit", oid: "bad-oid" }
+  });
+  await expectRejected("limit out of bounds (500)", {
+    op: "canvas_data",
+    repositoryId: bundle.local.repoId,
+    limit: 500
+  });
 
   const switchRes = await client.callTool({
     name: "app_git_action",
