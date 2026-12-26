@@ -49,6 +49,17 @@ try {
     logLevel: "warning"
   });
 
+  await esbuild.build({
+    absWorkingDir: rootDir,
+    entryPoints: [path.join(rootDir, "src", "ui", "canvas-layout.ts")],
+    bundle: true,
+    platform: "node",
+    target: "node22",
+    format: "esm",
+    outfile: path.join(tmpDir, "canvas-layout.mjs"),
+    logLevel: "warning"
+  });
+
   const result = spawnSync(
     process.execPath,
     ["--test", "test/git-actions.test.mjs", "test/security-ui.test.mjs"],

@@ -1,48 +1,24 @@
 import { escapeHtml, shortSha } from "./render-github";
 import { triggerForceFeedback } from "./tactile";
 import type { Transport } from "./transport";
+import {
+  layoutCanvasGraph,
+  type CanvasCommit,
+  type CanvasData,
+  type CanvasInProgress,
+  type CanvasRef,
+  type CanvasUndoTop,
+  type PositionedNode
+} from "./canvas-layout";
 
-export interface CanvasCommit {
-  oid: string;
-  parents: string[];
-  authorName: string;
-  authorEmail: string;
-  authoredAt: string;
-  committedAt: string;
-  subject: string;
-}
-
-export interface CanvasRef {
-  name: string;
-  sha: string;
-}
-
-export interface CanvasInProgress {
-  kind: "merge" | "rebase" | "cherry-pick" | null;
-  conflictedFiles: string[];
-}
-
-export interface CanvasUndoTop {
-  id: string;
-  label: string;
-  action: string;
-}
-
-export interface CanvasData {
-  repoId: string;
-  repoName: string;
-  resolvedPath: string;
-  currentBranch: string;
-  detachedHead: boolean;
-  headSha: string;
-  workingTree?: { staged: number; modified: number; untracked: number; total: number; stashCount: number };
-  commits: CanvasCommit[];
-  localBranches: CanvasRef[];
-  remoteBranches: CanvasRef[];
-  tags: CanvasRef[];
-  inProgress: CanvasInProgress;
-  undoTop: CanvasUndoTop | null;
-}
+export {
+  layoutCanvasGraph,
+  type CanvasCommit,
+  type CanvasData,
+  type CanvasInProgress,
+  type CanvasRef,
+  type CanvasUndoTop
+};
 
 export interface CanvasActionPayload {
   action:
@@ -75,229 +51,12 @@ export interface CanvasCallbacks {
   onCompareCommits?: (baseSha: string, headSha: string) => void;
 }
 
-interface PositionedNode {
-  commit: CanvasCommit;
-  col: number;
-  lane: number;
-  x: number;
-  y: number;
-  colourIdx: number;
-  isWorktree?: boolean;
-}
-
-interface PositionedEdge {
-  from: PositionedNode;
-  to: PositionedNode;
-  colourIdx: number;
-  isMergeEdge?: boolean;
-  isDashed?: boolean;
-}
-
 const LIGHT_PALETTE = ["#2563eb", "#ea580c", "#16a34a", "#9333ea", "#0891b2", "#db2777", "#ca8a04"];
 const DARK_PALETTE = ["#3b82f6", "#fb923c", "#22c55e", "#c084fc", "#22d3ee", "#f472b6", "#facc15"];
-
-const COL_GAP = 164;
-const LANE_GAP = 168;
-const PAD_X = 96;
-const PAD_TOP = 94;
-const PAD_RIGHT = 156;
-const PAD_BOTTOM = 132;
 
 function paletteColor(idx: number, isDark: boolean): string {
   const pal = isDark ? DARK_PALETTE : LIGHT_PALETTE;
   return pal[((idx % pal.length) + pal.length) % pal.length]!;
-}
-
-/**
- * Computes a clean left-to-right (oldest -> newest) topological DAG layout.
- */
-function layoutCanvasGraph(data: CanvasData): {
-  nodes: PositionedNode[];
-  edges: PositionedEdge[];
-  width: number;
-  height: number;
-  nodeMap: Map<string, PositionedNode>;
-} {
-  const rawCommits = data.commits || [];
-  if (rawCommits.length === 0) {
-    return { nodes: [], edges: [], width: 520, height: 280, nodeMap: new Map() };
-  }
-
-  const byOid = new Map(rawCommits.map((c) => [c.oid, c]));
-  // Reverse to oldest-first topological order
-  const ordered: CanvasCommit[] = [];
-  const visited = new Set<string>();
-  const visit = (c: CanvasCommit) => {
-    if (visited.has(c.oid)) return;
-    visited.add(c.oid);
-    for (const pOid of c.parents) {
-      const parent = byOid.get(pOid);
-      if (parent) visit(parent);
-    }
-    ordered.push(c);
-  };
-  for (let i = rawCommits.length - 1; i >= 0; i--) {
-    visit(rawCommits[i]!);
-  }
-
-  // Compute topological X column (strictly > all visible parents)
-  const colMap = new Map<string, number>();
-  for (const c of ordered) {
-    let maxParentCol = -1;
-    for (const pOid of c.parents) {
-      const pc = colMap.get(pOid);
-      if (pc !== undefined && pc > maxParentCol) maxParentCol = pc;
-    }
-    colMap.set(c.oid, maxParentCol + 1);
-  }
-
-  // Primary spine (lane 0): prefer main/master, fallback to current HEAD first-parent chain
-  const spineBranch =
-    data.localBranches.find((b) => b.name === "main" || b.name === "master") ||
-    data.localBranches.find((b) => b.name === data.currentBranch) ||
-    data.localBranches[0];
-  const primarySpine = new Set<string>();
-  let cursorOid: string | undefined = spineBranch?.sha || data.headSha || ordered[ordered.length - 1]?.oid;
-  while (cursorOid && byOid.has(cursorOid) && !primarySpine.has(cursorOid)) {
-    primarySpine.add(cursorOid);
-    cursorOid = byOid.get(cursorOid)?.parents[0];
-  }
-
-  // Assign lanes: lane 0 for primary spine, separate lanes for branch forks
-  const laneMap = new Map<string, number>();
-  const colourMap = new Map<string, number>();
-  for (const oid of primarySpine) {
-    laneMap.set(oid, 0);
-    colourMap.set(oid, 0);
-  }
-
-  // Walk newest-first along branch tips to assign coherent branch lanes
-  let nextLane = 1;
-  const branchTips = [
-    ...data.localBranches.map((b) => b.sha),
-    ...(data.headSha ? [data.headSha] : []),
-    ...rawCommits.map((c) => c.oid)
-  ];
-
-  // Track occupied (col) ranges per lane so non-overlapping short branches can share lanes cleanly
-  const laneRanges = new Map<number, Array<{ minCol: number; maxCol: number }>>();
-  laneRanges.set(0, ordered.filter((c) => primarySpine.has(c.oid)).map((c) => {
-    const col = colMap.get(c.oid) ?? 0;
-    return { minCol: col, maxCol: col };
-  }));
-
-  const isLaneFree = (lane: number, minCol: number, maxCol: number): boolean => {
-    const spans = laneRanges.get(lane);
-    if (!spans) return true;
-    return !spans.some((s) => !(maxCol < s.minCol || minCol > s.maxCol));
-  };
-
-  for (const tip of branchTips) {
-    if (!tip || !byOid.has(tip) || laneMap.has(tip)) continue;
-    const chain: string[] = [];
-    let cur: string | undefined = tip;
-    while (cur && byOid.has(cur) && !laneMap.has(cur)) {
-      chain.push(cur);
-      cur = byOid.get(cur)?.parents[0];
-    }
-    if (chain.length === 0) continue;
-    const cols = chain.map((id) => colMap.get(id) ?? 0);
-    const minCol = Math.min(...cols);
-    const maxCol = Math.max(...cols);
-
-    let chosen = 1;
-    while (!isLaneFree(chosen, minCol, maxCol)) chosen++;
-    if (chosen >= nextLane) nextLane = chosen + 1;
-    const existing = laneRanges.get(chosen) ?? [];
-    existing.push({ minCol, maxCol });
-    laneRanges.set(chosen, existing);
-
-    for (const id of chain) {
-      laneMap.set(id, chosen);
-      colourMap.set(id, chosen);
-    }
-  }
-
-  // Guard against any two commits landing on identical (col, lane)
-  const occupiedGrid = new Set<string>();
-  for (const c of ordered) {
-    const col = colMap.get(c.oid) ?? 0;
-    let lane = laneMap.get(c.oid) ?? 0;
-    while (occupiedGrid.has(`${col}:${lane}`)) {
-      lane++;
-      if (!colourMap.has(c.oid)) colourMap.set(c.oid, lane);
-    }
-    occupiedGrid.add(`${col}:${lane}`);
-    laneMap.set(c.oid, lane);
-  }
-
-  const nodeMap = new Map<string, PositionedNode>();
-  const nodes: PositionedNode[] = ordered.map((c) => {
-    const col = colMap.get(c.oid) ?? 0;
-    const lane = laneMap.get(c.oid) ?? 0;
-    const node: PositionedNode = {
-      commit: c,
-      col,
-      lane,
-      x: PAD_X + col * COL_GAP,
-      y: PAD_TOP + lane * LANE_GAP,
-      colourIdx: colourMap.get(c.oid) ?? lane
-    };
-    nodeMap.set(c.oid, node);
-    return node;
-  });
-
-  // Add dashed WORKTREE ghost node attached to HEAD when dirty
-  if ((data.workingTree?.total || 0) > 0 && data.headSha && nodeMap.has(data.headSha)) {
-    const headNode = nodeMap.get(data.headSha)!;
-    let wtCol = headNode.col + 1;
-    while (occupiedGrid.has(`${wtCol}:${headNode.lane}`)) wtCol++;
-    const wtNode: PositionedNode = {
-      commit: {
-        oid: "__WORKTREE__",
-        parents: [data.headSha],
-        authorName: "",
-        authorEmail: "",
-        authoredAt: "",
-        committedAt: "",
-        subject: `未提交改动 (${data.workingTree!.total})`
-      },
-      col: wtCol,
-      lane: headNode.lane,
-      x: PAD_X + wtCol * COL_GAP,
-      y: headNode.y,
-      colourIdx: headNode.colourIdx,
-      isWorktree: true
-    };
-    nodes.push(wtNode);
-    nodeMap.set(wtNode.commit.oid, wtNode);
-  }
-
-  const edges: PositionedEdge[] = [];
-  for (const node of nodes) {
-    node.commit.parents.forEach((pOid, idx) => {
-      const parentNode = nodeMap.get(pOid);
-      if (!parentNode) return;
-      edges.push({
-        from: parentNode,
-        to: node,
-        colourIdx: idx === 0 ? node.colourIdx : parentNode.colourIdx,
-        isMergeEdge: idx > 0,
-        isDashed: Boolean(node.isWorktree)
-      });
-    });
-  }
-
-  const maxCol = nodes.reduce((m, n) => Math.max(m, n.col), 0);
-  const maxLane = nodes.reduce((m, n) => Math.max(m, n.lane), 0);
-
-  return {
-    nodes,
-    edges,
-    width: Math.max(540, PAD_X + maxCol * COL_GAP + PAD_RIGHT),
-    height: Math.max(300, PAD_TOP + maxLane * LANE_GAP + PAD_BOTTOM),
-    nodeMap
-  };
 }
 
 function cubicPath(x1: number, y1: number, x2: number, y2: number): string {
@@ -734,7 +493,7 @@ export class InteractiveGitCanvas {
                           }
                         </div>
                         <div class="ic-caption">
-                          <code class="ic-sha">${node.isWorktree ? "WORKTREE" : escapeHtml(shortSha(node.commit.oid))}</code>
+                          <code class="ic-sha">${node.isWorktree ? (node.isForkedWorktree && data.currentBranch ? `WORKTREE · ${escapeHtml(data.currentBranch)}` : "WORKTREE") : escapeHtml(shortSha(node.commit.oid))}</code>
                           <span class="ic-subj" title="${escapeHtml(node.commit.subject)}">${escapeHtml(node.commit.subject)}</span>
                         </div>
                         ${bottomStickiesHtml}
