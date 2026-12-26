@@ -38838,6 +38838,38 @@ function mergeRecentLists(primary, secondary, max = 15) {
   }
   return out;
 }
+function buildTerminalLaunch(platform, workDir, options = {}) {
+  const spawnOptions = { cwd: workDir, detached: true, stdio: "ignore" };
+  if (platform === "win32") {
+    if (options.hasWt) {
+      return {
+        cmd: "wt.exe",
+        args: ["-d", workDir, "powershell.exe", "-NoExit"],
+        options: spawnOptions
+      };
+    }
+    return {
+      cmd: "powershell.exe",
+      args: ["-NoExit"],
+      options: spawnOptions
+    };
+  }
+  if (platform === "darwin") {
+    return {
+      cmd: "open",
+      args: ["-a", "Terminal", workDir],
+      options: spawnOptions
+    };
+  }
+  const linuxCmd = options.linuxCmd ?? "x-terminal-emulator";
+  if (linuxCmd === "gnome-terminal") {
+    return { cmd: linuxCmd, args: ["--working-directory", workDir], options: spawnOptions };
+  }
+  if (linuxCmd === "konsole") {
+    return { cmd: linuxCmd, args: ["--workdir", workDir], options: spawnOptions };
+  }
+  return { cmd: linuxCmd, args: [], options: spawnOptions };
+}
 function pushRecent(list, item, max = 15) {
   const normItem = process.platform === "win32" ? item.toLowerCase() : item;
   const filtered = list.filter((x) => (process.platform === "win32" ? x.toLowerCase() : x) !== normItem);
@@ -39900,44 +39932,21 @@ var GitWorkbenchEngine = class {
         } catch {
           hasWt = false;
         }
-        if (hasWt) {
-          spawn2("wt.exe", ["-d", workDir, "powershell.exe", "-NoExit"], {
-            cwd: workDir,
-            detached: true,
-            stdio: "ignore"
-          }).unref();
-        } else {
-          const escaped = workDir.replace(/'/g, "''");
-          spawn2(
-            "cmd.exe",
-            [
-              "/c",
-              "start",
-              "PowerShell",
-              "powershell.exe",
-              "-NoExit",
-              "-Command",
-              `Set-Location -LiteralPath '${escaped}'`
-            ],
-            { cwd: workDir, detached: true, stdio: "ignore", windowsHide: true }
-          ).unref();
-        }
+        const spec = buildTerminalLaunch("win32", workDir, { hasWt });
+        spawn2(spec.cmd, spec.args, spec.options).unref();
         outputMsg = `\u5DF2\u5728 PowerShell \u7EC8\u7AEF\u6253\u5F00\u76EE\u5F55: ${workDir}`;
       } else if (process.platform === "darwin") {
-        spawn2("open", ["-a", "Terminal", workDir], { detached: true, stdio: "ignore" }).unref();
+        const spec = buildTerminalLaunch("darwin", workDir);
+        spawn2(spec.cmd, spec.args, spec.options).unref();
         outputMsg = `\u5DF2\u5728\u7CFB\u7EDF\u7EC8\u7AEF\u4E2D\u6253\u5F00\uFF1A${workDir}`;
       } else {
-        const candidates = [
-          { cmd: "x-terminal-emulator", args: [] },
-          { cmd: "gnome-terminal", args: ["--working-directory", workDir] },
-          { cmd: "konsole", args: ["--workdir", workDir] },
-          { cmd: "xterm", args: [] }
-        ];
+        const candidates = ["x-terminal-emulator", "gnome-terminal", "konsole", "xterm"];
         let launched = false;
         for (const candidate of candidates) {
           try {
-            await execFileAsync2("which", [candidate.cmd], { timeout: 3e3 });
-            spawn2(candidate.cmd, candidate.args, { cwd: workDir, detached: true, stdio: "ignore" }).unref();
+            await execFileAsync2("which", [candidate], { timeout: 3e3 });
+            const spec = buildTerminalLaunch(process.platform, workDir, { linuxCmd: candidate });
+            spawn2(spec.cmd, spec.args, spec.options).unref();
             launched = true;
             break;
           } catch {

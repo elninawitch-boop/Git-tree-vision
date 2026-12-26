@@ -331,6 +331,56 @@ function mergeRecentLists(primary: string[], secondary: string[], max = 15): str
   return out;
 }
 
+export type LinuxTerminalCmd = "x-terminal-emulator" | "gnome-terminal" | "konsole" | "xterm";
+
+export interface TerminalLaunchSpec {
+  cmd: string;
+  args: string[];
+  options: {
+    cwd: string;
+    detached: true;
+    stdio: "ignore";
+  };
+}
+
+export function buildTerminalLaunch(
+  platform: NodeJS.Platform,
+  workDir: string,
+  options: { hasWt?: boolean; linuxCmd?: LinuxTerminalCmd } = {}
+): TerminalLaunchSpec {
+  const spawnOptions = { cwd: workDir, detached: true as const, stdio: "ignore" as const };
+  if (platform === "win32") {
+    if (options.hasWt) {
+      return {
+        cmd: "wt.exe",
+        args: ["-d", workDir, "powershell.exe", "-NoExit"],
+        options: spawnOptions
+      };
+    }
+    // Fallback launches PowerShell directly with cwd set — no cmd.exe, no Set-Location, no windowsHide.
+    return {
+      cmd: "powershell.exe",
+      args: ["-NoExit"],
+      options: spawnOptions
+    };
+  }
+  if (platform === "darwin") {
+    return {
+      cmd: "open",
+      args: ["-a", "Terminal", workDir],
+      options: spawnOptions
+    };
+  }
+  const linuxCmd = options.linuxCmd ?? "x-terminal-emulator";
+  if (linuxCmd === "gnome-terminal") {
+    return { cmd: linuxCmd, args: ["--working-directory", workDir], options: spawnOptions };
+  }
+  if (linuxCmd === "konsole") {
+    return { cmd: linuxCmd, args: ["--workdir", workDir], options: spawnOptions };
+  }
+  return { cmd: linuxCmd, args: [], options: spawnOptions };
+}
+
 function pushRecent(list: string[], item: string, max = 15): string[] {
   const normItem = process.platform === "win32" ? item.toLowerCase() : item;
   const filtered = list.filter((x) => (process.platform === "win32" ? x.toLowerCase() : x) !== normItem);
@@ -1585,44 +1635,21 @@ export class GitWorkbenchEngine {
         } catch {
           hasWt = false;
         }
-        if (hasWt) {
-          spawn("wt.exe", ["-d", workDir, "powershell.exe", "-NoExit"], {
-            cwd: workDir,
-            detached: true,
-            stdio: "ignore"
-          }).unref();
-        } else {
-          const escaped = workDir.replace(/'/g, "''");
-          spawn(
-            "cmd.exe",
-            [
-              "/c",
-              "start",
-              "PowerShell",
-              "powershell.exe",
-              "-NoExit",
-              "-Command",
-              `Set-Location -LiteralPath '${escaped}'`
-            ],
-            { cwd: workDir, detached: true, stdio: "ignore", windowsHide: true }
-          ).unref();
-        }
+        const spec = buildTerminalLaunch("win32", workDir, { hasWt });
+        spawn(spec.cmd, spec.args, spec.options).unref();
         outputMsg = `已在 PowerShell 终端打开目录: ${workDir}`;
       } else if (process.platform === "darwin") {
-        spawn("open", ["-a", "Terminal", workDir], { detached: true, stdio: "ignore" }).unref();
+        const spec = buildTerminalLaunch("darwin", workDir);
+        spawn(spec.cmd, spec.args, spec.options).unref();
         outputMsg = `已在系统终端中打开：${workDir}`;
       } else {
-        const candidates = [
-          { cmd: "x-terminal-emulator", args: [] as string[] },
-          { cmd: "gnome-terminal", args: ["--working-directory", workDir] },
-          { cmd: "konsole", args: ["--workdir", workDir] },
-          { cmd: "xterm", args: [] as string[] }
-        ];
+        const candidates: LinuxTerminalCmd[] = ["x-terminal-emulator", "gnome-terminal", "konsole", "xterm"];
         let launched = false;
         for (const candidate of candidates) {
           try {
-            await execFileAsync("which", [candidate.cmd], { timeout: 3_000 });
-            spawn(candidate.cmd, candidate.args, { cwd: workDir, detached: true, stdio: "ignore" }).unref();
+            await execFileAsync("which", [candidate], { timeout: 3_000 });
+            const spec = buildTerminalLaunch(process.platform, workDir, { linuxCmd: candidate });
+            spawn(spec.cmd, spec.args, spec.options).unref();
             launched = true;
             break;
           } catch {

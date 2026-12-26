@@ -6,7 +6,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
 
-import { GitWorkbenchEngine, GIT_ACTION_NAMES } from "../.tmp-test/git-actions.mjs";
+import { GitWorkbenchEngine, GIT_ACTION_NAMES, buildTerminalLaunch } from "../.tmp-test/git-actions.mjs";
 
 const TMP_BASE = process.env.GTV_TEST_TMP || os.tmpdir();
 
@@ -1011,5 +1011,50 @@ describe("state.json lock ownership and timeout diagnostics", () => {
     } finally {
       env.cleanup();
     }
+  });
+});
+
+describe("Task 1.3 buildTerminalLaunch", () => {
+  const trickyPath = "C:\\Users\\测试 & %TEMP% !var!\\My Repo";
+
+  it("launches powershell.exe directly with cwd and no cmd.exe or Set-Location when wt.exe is absent", () => {
+    const spec = buildTerminalLaunch("win32", trickyPath, { hasWt: false });
+    assert.equal(spec.cmd, "powershell.exe");
+    assert.deepEqual(spec.args, ["-NoExit"]);
+    assert.equal(spec.options.cwd, trickyPath);
+    assert.equal(spec.options.detached, true);
+    assert.equal(spec.options.stdio, "ignore");
+    assert.equal("windowsHide" in spec.options, false);
+  });
+
+  it("uses wt.exe -d workDir when Windows Terminal is available", () => {
+    const spec = buildTerminalLaunch("win32", trickyPath, { hasWt: true });
+    assert.equal(spec.cmd, "wt.exe");
+    assert.deepEqual(spec.args, ["-d", trickyPath, "powershell.exe", "-NoExit"]);
+    assert.equal(spec.options.cwd, trickyPath);
+  });
+
+  it("builds expected specs for macOS and Linux terminal emulators", () => {
+    const macSpec = buildTerminalLaunch("darwin", "/tmp/测试 & repo");
+    assert.equal(macSpec.cmd, "open");
+    assert.deepEqual(macSpec.args, ["-a", "Terminal", "/tmp/测试 & repo"]);
+    assert.equal(macSpec.options.cwd, "/tmp/测试 & repo");
+
+    const gnomeSpec = buildTerminalLaunch("linux", "/tmp/repo", { linuxCmd: "gnome-terminal" });
+    assert.equal(gnomeSpec.cmd, "gnome-terminal");
+    assert.deepEqual(gnomeSpec.args, ["--working-directory", "/tmp/repo"]);
+
+    const konsoleSpec = buildTerminalLaunch("linux", "/tmp/repo", { linuxCmd: "konsole" });
+    assert.equal(konsoleSpec.cmd, "konsole");
+    assert.deepEqual(konsoleSpec.args, ["--workdir", "/tmp/repo"]);
+
+    const xtermSpec = buildTerminalLaunch("linux", "/tmp/repo", { linuxCmd: "xterm" });
+    assert.equal(xtermSpec.cmd, "xterm");
+    assert.deepEqual(xtermSpec.args, []);
+    assert.equal(xtermSpec.options.cwd, "/tmp/repo");
+
+    const defaultLinuxSpec = buildTerminalLaunch("linux", "/tmp/repo");
+    assert.equal(defaultLinuxSpec.cmd, "x-terminal-emulator");
+    assert.deepEqual(defaultLinuxSpec.args, []);
   });
 });
