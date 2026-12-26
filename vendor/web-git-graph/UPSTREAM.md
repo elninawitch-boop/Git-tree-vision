@@ -41,3 +41,9 @@ Path aliases are wired in [`../../tsconfig.json`](../../tsconfig.json) and point
 - `.row > .author`
 
 Theme overrides also rely on `:host` and `:host([theme="light"])` with `--wgg-bg`, `--wgg-panel`, `--wgg-panel-raised`, `--wgg-ink`, `--wgg-muted`, `--wgg-faint`, `--wgg-line`, `--wgg-hover`, and `--wgg-selected`.
+
+## Local customizations
+
+When syncing from upstream, keep these project-specific changes:
+
+- `web/src/web-component.ts`: sets `--lane-color` and `.is-head` on each `.row`, and renders `<span class="lane-dot" aria-hidden="true"></span>` at the start of `.subject` so each commit description displays a lane-colored dot matching the left swimlane graph.

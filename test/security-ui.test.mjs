@@ -50,3 +50,15 @@ describe("Core & UI host decoupling", () => {
     });
   }
 });
+
+describe("Graph description lane dot indicator", () => {
+  it("renders a lane-colored dot inside .subject in web-component.ts", () => {
+    const src = fs.readFileSync(
+      path.join(rootDir, "vendor/web-git-graph/web/src/web-component.ts"),
+      "utf8"
+    );
+    assert.match(src, /\.lane-dot\s*\{/);
+    assert.match(src, /row\.style\.setProperty\("--lane-color",\s*laneColour\)/);
+    assert.match(src, /<div class="subject"[^>]*><span class="lane-dot"/);
+  });
+});

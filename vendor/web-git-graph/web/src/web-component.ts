@@ -167,6 +167,28 @@ select, .icon-button {
   min-width: 0; display: flex; align-items: center; gap: 5px; padding: 0 4px;
   overflow: hidden; position: relative; z-index: 2;
 }
+.lane-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--lane-color, var(--wgg-faint));
+  box-sizing: border-box;
+}
+.row.is-head .lane-dot {
+  width: 7px;
+  height: 7px;
+  background: var(--wgg-bg);
+  border: 1.8px solid var(--lane-color, var(--wgg-accent));
+}
+.row.merge:not(.is-head) .lane-dot {
+  background: color-mix(in srgb, var(--lane-color, var(--wgg-faint)) 22%, var(--wgg-bg));
+  border: 1.5px solid var(--lane-color, var(--wgg-faint));
+}
+.row.working-tree .lane-dot {
+  background: transparent;
+  border: 1.5px dashed var(--wgg-faint);
+}
 .message { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Branch chips never ellipsis — same behaviour as vscode-git-graph's .gitRef. */
 .refs { flex: 0 0 auto; display: flex; gap: 2px; }
@@ -1377,12 +1399,19 @@ export class WebGitGraphElement extends HTMLElementBase {
     const dateFormat = this.dateFormat;
     for (let index = start; index < end; index += 1) {
       const commit = this.#page.commits[index]!;
+      const node = nodesByOid.get(commit.oid);
       const row = document.createElement("div");
       row.className = "row";
       row.classList.toggle("merge", commit.parents.length > 1);
       row.classList.toggle("working-tree", commit.kind === "working-tree");
+      row.classList.toggle("is-head", commit.oid === this.#page.head);
       row.classList.toggle("match", matchSet.has(index));
       row.classList.toggle("match-current", index === currentMatch);
+      const laneColour =
+        !node || node.kind === "working-tree"
+          ? "var(--wgg-faint)"
+          : PALETTE[node.colour % PALETTE.length]!;
+      row.style.setProperty("--lane-color", laneColour);
       // The open menu covers the pointer, so the row would otherwise lose its
       // hover highlight for exactly as long as its own menu is showing.
       row.classList.toggle("context-active", commit.oid === this.#contextOid);
@@ -1395,7 +1424,7 @@ export class WebGitGraphElement extends HTMLElementBase {
       row.style.top = `${this.#rowTop(index, selectedIndex)}px`;
       row.innerHTML = `
         <div class="graph-cell" role="gridcell"></div>
-        <div class="subject" role="gridcell"><div class="refs"></div><span class="message"></span></div>
+        <div class="subject" role="gridcell"><span class="lane-dot" aria-hidden="true"></span><div class="refs"></div><span class="message"></span></div>
         <div class="date" role="gridcell"></div>
         <div class="author" role="gridcell"></div>
         <div class="oid" role="gridcell"></div>`;
@@ -1424,7 +1453,6 @@ export class WebGitGraphElement extends HTMLElementBase {
           ref.kind === "tag" ? "◇" : ref.kind === "stash" ? "≋" : ref.kind === "remote" ? "↗" : "⑂";
         badge.textContent = `${prefix} ${label}`;
         badge.title = label;
-        const node = nodesByOid.get(commit.oid);
         if (node && LANE_COLOURED_REFS.has(ref.kind)) {
           badge.style.setProperty("--ref-color", PALETTE[node.colour % PALETTE.length]!);
         }
