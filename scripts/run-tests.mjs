@@ -13,7 +13,7 @@ const reposDir = path.join(tmpDir, "repos");
 let exitCode = 1;
 
 try {
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   fs.mkdirSync(reposDir, { recursive: true });
 
   await esbuild.build({

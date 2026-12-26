@@ -13,7 +13,7 @@ const testDataDir = path.join(tmpRoot, "plugin-data");
 const testRepoDir = path.join(tmpRoot, "sample-git-repo");
 
 try {
-  fs.rmSync(tmpRoot, { recursive: true, force: true });
+  fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   fs.mkdirSync(testRepoDir, { recursive: true });
   const git = (...args) => execFileSync("git", ["-C", testRepoDir, ...args], { encoding: "utf8" });
 
@@ -75,5 +75,9 @@ try {
   await client.close();
   console.log("ALL VERIFICATION CHECKS PASSED!");
 } finally {
-  fs.rmSync(tmpRoot, { recursive: true, force: true });
+  try {
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  } catch (err) {
+    console.warn("[verify-mcp] cleanup warning:", err instanceof Error ? err.message : String(err));
+  }
 }

@@ -52,7 +52,7 @@ function createTempEnv({ initRepo = true, withInitialCommit = true } = {}) {
     dataDir,
     engine,
     cleanup() {
-      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   };
 }
