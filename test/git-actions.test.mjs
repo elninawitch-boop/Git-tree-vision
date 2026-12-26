@@ -920,3 +920,96 @@ describe("Task 1.2 state.json cross-process write protection", () => {
     }
   });
 });
+
+describe("state.json lock ownership and timeout diagnostics", () => {
+  it("releases its own lock but never unlinks a lock replaced by another owner", () => {
+    const env = createTempEnv();
+    try {
+      env.engine.withStateLock(() => {
+        assert.equal(fs.existsSync(env.engine.stateLockFile), true);
+      });
+      assert.equal(fs.existsSync(env.engine.stateLockFile), false);
+
+      const foreign = JSON.stringify({ token: "other-owner", pid: 12345, createdAt: Date.now() });
+      env.engine.withStateLock(() => {
+        // Simulate another process having taken over/replaced the lock file.
+        fs.writeFileSync(env.engine.stateLockFile, foreign, "utf8");
+      });
+      assert.equal(fs.readFileSync(env.engine.stateLockFile, "utf8"), foreign);
+      fs.rmSync(env.engine.stateLockFile, { force: true });
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("re-checks stale lock content before unlinking so a freshly replaced lock is not removed", async () => {
+    const env = createTempEnv();
+    try {
+      fs.writeFileSync(
+        env.engine.stateLockFile,
+        JSON.stringify({ token: "old-owner", pid: 999999, createdAt: Date.now() - 60_000 }),
+        "utf8"
+      );
+      const freshContent = JSON.stringify({ token: "new-owner", pid: 12345, createdAt: Date.now() });
+      const origRead = env.engine.readStateLockSnapshot.bind(env.engine);
+      let readCalls = 0;
+      env.engine.readStateLockSnapshot = (now) => {
+        readCalls++;
+        if (readCalls === 1) {
+          const snap = origRead(now);
+          // Between the stale check and the unlink, another process replaces the lock with a fresh one.
+          fs.writeFileSync(env.engine.stateLockFile, freshContent, "utf8");
+          return snap;
+        }
+        if (readCalls === 2) {
+          // The fresh owner is still alive at this point; only now does it finish and release its lock.
+          assert.equal(fs.readFileSync(env.engine.stateLockFile, "utf8"), freshContent);
+          fs.rmSync(env.engine.stateLockFile, { force: true });
+        }
+        return origRead(now);
+      };
+
+      let entered = false;
+      env.engine.withStateLock(() => {
+        entered = true;
+      });
+      assert.equal(entered, true);
+      // If the fresh lock had been wrongly deleted, openSync would have succeeded immediately and readCalls stayed 1.
+      assert.ok(readCalls >= 2, `expected to contend on the fresh lock (readCalls=${readCalls})`);
+      assert.equal(fs.existsSync(env.engine.stateLockFile), false);
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("logs state persistence failure to stderr and still persists on a later save", async (t) => {
+    const env = createTempEnv();
+    const written = [];
+    t.mock.method(process.stderr, "write", (chunk) => {
+      written.push(String(chunk));
+      return true;
+    });
+    try {
+      await env.engine.inspectLocalPath(env.repo);
+      const origWithLock = env.engine.withStateLock.bind(env.engine);
+      env.engine.withStateLock = () => {
+        throw new Error("Timed out waiting for state.json lock");
+      };
+
+      env.engine.state.recentPaths = [...env.engine.state.recentPaths, "Z:/unsaved-marker"];
+      assert.doesNotThrow(() => env.engine.saveState());
+      const logText = written.join("");
+      assert.ok(logText.includes("state.json") && logText.includes("Timed out"), `unexpected stderr: ${logText}`);
+      const duringFailure = JSON.parse(fs.readFileSync(env.engine.stateFile, "utf8"));
+      assert.equal(duringFailure.recentPaths.includes("Z:/unsaved-marker"), false);
+
+      // Restore lock behavior: lastSavedStateJson was not updated on failure, so next save retries.
+      env.engine.withStateLock = origWithLock;
+      env.engine.saveState();
+      const recovered = JSON.parse(fs.readFileSync(env.engine.stateFile, "utf8"));
+      assert.ok(recovered.recentPaths.includes("Z:/unsaved-marker"));
+    } finally {
+      env.cleanup();
+    }
+  });
+});

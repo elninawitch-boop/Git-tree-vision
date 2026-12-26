@@ -38820,7 +38820,7 @@ function makeRepoId(repoRoot) {
   return `repo_${hash2}`;
 }
 var STATE_LOCK_RETRY_MS = 50;
-var STATE_LOCK_MAX_RETRIES = 20;
+var STATE_LOCK_MAX_WAIT_MS = 8e3;
 var STATE_LOCK_STALE_MS = 5e3;
 function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -39046,67 +39046,97 @@ var GitWorkbenchEngine = class {
       }
     }
   }
-  isStateLockStale(now) {
+  readStateLockSnapshot(now) {
+    let content;
     try {
-      const content = fs.readFileSync(this.stateLockFile, "utf8");
-      const parsed = JSON.parse(content);
-      if (typeof parsed?.createdAt === "number") {
-        return now - parsed.createdAt > STATE_LOCK_STALE_MS;
-      }
+      content = fs.readFileSync(this.stateLockFile, "utf8");
     } catch (err) {
-      if (err?.code === "ENOENT") return false;
+      if (err?.code === "ENOENT") return void 0;
+      try {
+        return { content: "", stale: now - fs.statSync(this.stateLockFile).mtimeMs > STATE_LOCK_STALE_MS };
+      } catch {
+        return void 0;
+      }
     }
     try {
-      const stat = fs.statSync(this.stateLockFile);
-      return now - stat.mtimeMs > STATE_LOCK_STALE_MS;
+      const parsed = JSON.parse(content);
+      if (typeof parsed?.createdAt === "number") {
+        return { content, stale: now - parsed.createdAt > STATE_LOCK_STALE_MS };
+      }
     } catch {
-      return false;
+    }
+    try {
+      return { content, stale: now - fs.statSync(this.stateLockFile).mtimeMs > STATE_LOCK_STALE_MS };
+    } catch {
+      return void 0;
     }
   }
   withStateLock(fn) {
     fs.mkdirSync(this.dataDir, { recursive: true });
-    for (let attempt = 0; attempt <= STATE_LOCK_MAX_RETRIES; attempt++) {
+    const startedAt = Date.now();
+    const myToken = `${process.pid}:${crypto.randomUUID()}`;
+    let lockContent = "";
+    for (; ; ) {
       let fd;
       try {
         fd = fs.openSync(this.stateLockFile, "wx", 384);
-        fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, createdAt: Date.now() }), "utf8");
-        fs.closeSync(fd);
-        fd = void 0;
+        lockContent = JSON.stringify({ token: myToken, pid: process.pid, createdAt: Date.now() });
+        try {
+          fs.writeFileSync(fd, lockContent, "utf8");
+          fs.closeSync(fd);
+          fd = void 0;
+        } catch (writeErr) {
+          if (fd !== void 0) {
+            try {
+              fs.closeSync(fd);
+            } catch {
+            }
+            fd = void 0;
+          }
+          try {
+            fs.rmSync(this.stateLockFile, { force: true });
+          } catch {
+          }
+          throw writeErr;
+        }
       } catch (err) {
-        if (fd !== void 0) {
-          try {
-            fs.closeSync(fd);
-          } catch {
-          }
-          try {
-            fs.rmSync(this.stateLockFile, { force: true });
-          } catch {
-          }
-        }
         if (err?.code !== "EEXIST") throw err;
-        if (this.isStateLockStale(Date.now())) {
-          try {
-            fs.rmSync(this.stateLockFile, { force: true });
-          } catch {
+        const snapshot = this.readStateLockSnapshot(Date.now());
+        if (!snapshot) {
+          if (Date.now() - startedAt >= STATE_LOCK_MAX_WAIT_MS) {
+            throw new Error("Timed out waiting for state.json lock");
           }
+          sleepSync(10);
           continue;
         }
-        if (attempt < STATE_LOCK_MAX_RETRIES) {
-          sleepSync(STATE_LOCK_RETRY_MS);
-          continue;
+        if (snapshot.stale && snapshot.content !== "") {
+          try {
+            const current = fs.readFileSync(this.stateLockFile, "utf8");
+            if (current === snapshot.content) {
+              fs.rmSync(this.stateLockFile, { force: true });
+              continue;
+            }
+          } catch (unlinkErr) {
+            if (unlinkErr?.code === "ENOENT") continue;
+          }
         }
-        throw new Error("Timed out waiting for state.json lock");
+        if (Date.now() - startedAt >= STATE_LOCK_MAX_WAIT_MS) {
+          throw new Error("Timed out waiting for state.json lock");
+        }
+        sleepSync(STATE_LOCK_RETRY_MS + Math.floor(Math.random() * 30));
+        continue;
       }
       try {
         return fn();
       } finally {
         try {
-          fs.rmSync(this.stateLockFile, { force: true });
+          if (fs.readFileSync(this.stateLockFile, "utf8") === lockContent) {
+            fs.rmSync(this.stateLockFile, { force: true });
+          }
         } catch {
         }
       }
     }
-    throw new Error("Timed out waiting for state.json lock");
   }
   readPersistedStateFromDisk() {
     try {
@@ -39168,7 +39198,11 @@ var GitWorkbenchEngine = class {
         this.state.canvasUndoMap = merged.canvasUndoMap;
         this.lastSavedStateJson = JSON.stringify(merged, null, 2);
       });
-    } catch {
+    } catch (err) {
+      console.error(
+        "[git-graph] failed to persist state.json:",
+        err instanceof Error ? err.message : String(err)
+      );
     }
   }
   getStateSnapshot() {

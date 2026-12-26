@@ -310,7 +310,7 @@ function makeRepoId(repoRoot: string): string {
 }
 
 const STATE_LOCK_RETRY_MS = 50;
-const STATE_LOCK_MAX_RETRIES = 20;
+const STATE_LOCK_MAX_WAIT_MS = 8_000; // must exceed STATE_LOCK_STALE_MS to survive a stale-lock takeover
 const STATE_LOCK_STALE_MS = 5_000;
 
 function sleepSync(ms: number): void {
@@ -598,73 +598,107 @@ export class GitWorkbenchEngine {
     }
   }
 
-  private isStateLockStale(now: number): boolean {
+  private readStateLockSnapshot(now: number): { content: string; stale: boolean } | undefined {
+    let content: string;
     try {
-      const content = fs.readFileSync(this.stateLockFile, "utf8");
+      content = fs.readFileSync(this.stateLockFile, "utf8");
+    } catch (err: any) {
+      if (err?.code === "ENOENT") return undefined; // lock released meanwhile -> retry openSync now
+      try {
+        return { content: "", stale: now - fs.statSync(this.stateLockFile).mtimeMs > STATE_LOCK_STALE_MS };
+      } catch {
+        return undefined;
+      }
+    }
+    try {
       const parsed = JSON.parse(content);
       if (typeof parsed?.createdAt === "number") {
-        return now - parsed.createdAt > STATE_LOCK_STALE_MS;
+        return { content, stale: now - parsed.createdAt > STATE_LOCK_STALE_MS };
       }
-    } catch (err: any) {
-      if (err?.code === "ENOENT") return false;
+    } catch {
       // fall through to mtime check for empty/corrupt lock files
     }
     try {
-      const stat = fs.statSync(this.stateLockFile);
-      return now - stat.mtimeMs > STATE_LOCK_STALE_MS;
+      return { content, stale: now - fs.statSync(this.stateLockFile).mtimeMs > STATE_LOCK_STALE_MS };
     } catch {
-      return false;
+      return undefined;
     }
   }
 
   private withStateLock<T>(fn: () => T): T {
     fs.mkdirSync(this.dataDir, { recursive: true });
-    for (let attempt = 0; attempt <= STATE_LOCK_MAX_RETRIES; attempt++) {
+    const startedAt = Date.now();
+    const myToken = `${process.pid}:${crypto.randomUUID()}`;
+    let lockContent = "";
+    for (;;) {
       let fd: number | undefined;
       try {
         fd = fs.openSync(this.stateLockFile, "wx", 0o600);
-        fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, createdAt: Date.now() }), "utf8");
-        fs.closeSync(fd);
-        fd = undefined;
+        lockContent = JSON.stringify({ token: myToken, pid: process.pid, createdAt: Date.now() });
+        try {
+          fs.writeFileSync(fd, lockContent, "utf8");
+          fs.closeSync(fd);
+          fd = undefined;
+        } catch (writeErr) {
+          if (fd !== undefined) {
+            try {
+              fs.closeSync(fd);
+            } catch {
+              // ignore
+            }
+            fd = undefined;
+          }
+          // Only clean up the lock file we just created ourselves.
+          try {
+            fs.rmSync(this.stateLockFile, { force: true });
+          } catch {
+            // ignore
+          }
+          throw writeErr;
+        }
       } catch (err: any) {
-        if (fd !== undefined) {
-          try {
-            fs.closeSync(fd);
-          } catch {
-            // ignore
-          }
-          try {
-            fs.rmSync(this.stateLockFile, { force: true });
-          } catch {
-            // ignore
-          }
-        }
         if (err?.code !== "EEXIST") throw err;
-        if (this.isStateLockStale(Date.now())) {
-          try {
-            fs.rmSync(this.stateLockFile, { force: true });
-          } catch {
-            // ignore
+        const snapshot = this.readStateLockSnapshot(Date.now());
+        if (!snapshot) {
+          if (Date.now() - startedAt >= STATE_LOCK_MAX_WAIT_MS) {
+            throw new Error("Timed out waiting for state.json lock");
           }
+          sleepSync(10); // lock just vanished -> retry openSync quickly without hot-spinning
           continue;
         }
-        if (attempt < STATE_LOCK_MAX_RETRIES) {
-          sleepSync(STATE_LOCK_RETRY_MS);
-          continue;
+        if (snapshot.stale && snapshot.content !== "") {
+          // Re-read and compare content before unlinking so a freshly replaced lock is never removed.
+          try {
+            const current = fs.readFileSync(this.stateLockFile, "utf8");
+            if (current === snapshot.content) {
+              fs.rmSync(this.stateLockFile, { force: true });
+              continue;
+            }
+          } catch (unlinkErr: any) {
+            if (unlinkErr?.code === "ENOENT") continue; // already released -> retry openSync
+          }
+          // Lock was replaced by another owner; fall through to backoff sleep.
         }
-        throw new Error("Timed out waiting for state.json lock");
+        if (Date.now() - startedAt >= STATE_LOCK_MAX_WAIT_MS) {
+          throw new Error("Timed out waiting for state.json lock");
+        }
+        sleepSync(STATE_LOCK_RETRY_MS + Math.floor(Math.random() * 30));
+        continue; // never fall through to fn() without holding the lock
       }
+      // Reached ONLY when openSync("wx") + write + close all succeeded above.
       try {
         return fn();
       } finally {
+        // Only release the lock if it is still ours (not replaced/stolen by another process).
         try {
-          fs.rmSync(this.stateLockFile, { force: true });
+          if (fs.readFileSync(this.stateLockFile, "utf8") === lockContent) {
+            fs.rmSync(this.stateLockFile, { force: true });
+          }
         } catch {
-          // ignore
+          // ignore release failures
         }
       }
     }
-    throw new Error("Timed out waiting for state.json lock");
   }
 
   private readPersistedStateFromDisk(): Omit<WorkbenchState, "githubToken"> | undefined {
@@ -740,8 +774,13 @@ export class GitWorkbenchEngine {
         this.state.canvasUndoMap = merged.canvasUndoMap;
         this.lastSavedStateJson = JSON.stringify(merged, null, 2);
       });
-    } catch {
-      // ignore write failures
+    } catch (err) {
+      // Never fail the caller's git action on state persistence, but surface it on stderr
+      // (stdout is reserved for the MCP JSON-RPC channel).
+      console.error(
+        "[git-graph] failed to persist state.json:",
+        err instanceof Error ? err.message : String(err)
+      );
     }
   }
 
