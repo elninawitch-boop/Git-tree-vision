@@ -25,6 +25,13 @@ import {
 } from "./render-github";
 import { renderBranchPillHtml } from "./render-helpers";
 import {
+  buildBranchPickerGroups,
+  flattenBranchGroups,
+  shouldUseCompactBranchBar,
+  updateRecentBranches,
+  type BranchPickerItem
+} from "./branch-picker";
+import {
   installDocumentSpringDelegation,
   instrumentWebGitGraphShadow,
   isHapticEnabled,
@@ -171,6 +178,14 @@ const recentRemoteSelect = $<HTMLSelectElement>("recent-remote-select");
 
 const localOpsBar = $("local-ops-bar");
 const branchPillsStrip = $("branch-pills-strip");
+const branchPickerPopover = $("branch-picker-popover");
+let branchPickerOpen = false;
+let branchPickerQuery = "";
+let branchPickerActiveIndex = 0;
+let branchPickerFlat: BranchPickerItem[] = [];
+let recentLocalBranchNames: string[] = [];
+let lastSeenLocalBranch: string | undefined;
+let lastSeenLocalRepoId: string | undefined;
 const btnRemoteBranches = $<HTMLButtonElement>("btn-remote-branches");
 const btnNewBranch = $<HTMLButtonElement>("btn-new-branch");
 const btnGitCommit = $<HTMLButtonElement>("btn-git-commit");
@@ -357,25 +372,67 @@ function renderLocalState(local: any, mountGraphIfChanged = true): void {
     behind?: number;
     isCurrent: boolean;
   }> = local.localBranches || [];
-  let pillsHtml = "";
-
-  if (local.detachedHead && local.headSha) {
-    pillsHtml += `
-      <button type="button" class="wb-branch-pill spring-btn active" title="当前处于游离 HEAD 状态">
-        <span class="wb-branch-dot"></span>
-        <span>HEAD@${escapeHtml(shortSha(local.headSha))}</span>
-      </button>`;
+  // Track recent branches in memory only when the checked-out local branch actually changes.
+  // Reset recent branches and close the picker when switching repositories.
+  const currentRepoId = typeof local.repoId === "string" ? local.repoId : undefined;
+  const currentLocalBranchName = local.detachedHead ? undefined : local.currentBranch;
+  if (currentRepoId !== lastSeenLocalRepoId) {
+    lastSeenLocalRepoId = currentRepoId;
+    recentLocalBranchNames = [];
+    lastSeenLocalBranch = currentLocalBranchName;
+    closeBranchPicker(false);
+  } else if (currentLocalBranchName !== lastSeenLocalBranch) {
+    if (lastSeenLocalBranch !== undefined) {
+      recentLocalBranchNames = updateRecentBranches(recentLocalBranchNames, lastSeenLocalBranch, currentLocalBranchName);
+    }
+    lastSeenLocalBranch = currentLocalBranchName;
   }
 
-  if (branches.length === 0 && !local.detachedHead) {
+  const compactBar = shouldUseCompactBranchBar(branches.length);
+  if (!compactBar) closeBranchPicker(false);
+  let pillsHtml = "";
+
+  if (compactBar) {
+    const currentLabel =
+      local.detachedHead && local.headSha
+        ? `HEAD@${shortSha(local.headSha)}`
+        : local.currentBranch || "main";
     pillsHtml += `
-      <button type="button" class="wb-branch-pill spring-btn active">
+      <button type="button" id="btn-branch-picker" class="wb-branch-pill wb-branch-picker-trigger spring-btn active" aria-haspopup="listbox" aria-expanded="${branchPickerOpen ? "true" : "false"}" title="选择分支（支持搜索与方向键）">
         <span class="wb-branch-dot"></span>
-        <span>${escapeHtml(local.currentBranch || "main")} (尚无提交)</span>
+        <span class="wb-branch-trigger-label">${escapeHtml(currentLabel)}</span>
+        <span class="wb-branch-caret" aria-hidden="true">▾</span>
       </button>`;
+    const recentNames = recentLocalBranchNames
+      .filter((name) => name !== local.currentBranch && branches.some((b) => b.name === name))
+      .slice(0, 2);
+    for (const name of recentNames) {
+      const found = branches.find((b) => b.name === name)!;
+      pillsHtml += renderBranchPillHtml({
+        name: found.name,
+        ...(found.track ? { track: found.track } : {}),
+        isCurrent: false
+      });
+    }
   } else {
-    for (const b of branches) {
-      pillsHtml += renderBranchPillHtml(b);
+    if (local.detachedHead && local.headSha) {
+      pillsHtml += `
+        <button type="button" class="wb-branch-pill spring-btn active" title="当前处于游离 HEAD 状态">
+          <span class="wb-branch-dot"></span>
+          <span>HEAD@${escapeHtml(shortSha(local.headSha))}</span>
+        </button>`;
+    }
+
+    if (branches.length === 0 && !local.detachedHead) {
+      pillsHtml += `
+        <button type="button" class="wb-branch-pill spring-btn active">
+          <span class="wb-branch-dot"></span>
+          <span>${escapeHtml(local.currentBranch || "main")} (尚无提交)</span>
+        </button>`;
+    } else {
+      for (const b of branches) {
+        pillsHtml += renderBranchPillHtml(b);
+      }
     }
   }
   branchPillsStrip.innerHTML = pillsHtml;
@@ -384,15 +441,25 @@ function renderLocalState(local: any, mountGraphIfChanged = true): void {
     pill.addEventListener("click", () => {
       const target = pill.dataset.checkoutBranch;
       if (!target || target === localState?.currentBranch) return;
+      closeBranchPicker(false);
       void runLocalGitAction("checkout", { target });
     });
   });
 
-  // Remote branches button
+  branchPillsStrip.querySelector<HTMLButtonElement>("#btn-branch-picker")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    toggleBranchPicker();
+  });
+
+  // Remote branches button (merged into the searchable picker in compact mode)
   const remBranches: Array<{ name: string; sha: string }> = local.remoteBranches || [];
-  btnRemoteBranches.hidden = remBranches.length === 0;
+  btnRemoteBranches.hidden = compactBar || remBranches.length === 0;
   if (remBranches.length > 0) {
     btnRemoteBranches.textContent = `远程分支 (${remBranches.length}) ▾`;
+  }
+  if (branchPickerOpen) {
+    renderBranchPickerList();
+    positionBranchPicker();
   }
 
   // Working tree, commit, pull, push & stash status
@@ -1488,6 +1555,185 @@ function openTokenModal(): void {
 /* ==========================================================
    CONTEXT MENUS & GRAPH EVENT BRIDGING
    ========================================================== */
+function buildBranchPickerItems(): BranchPickerItem[] {
+  const local = localState;
+  if (!local) return [];
+  const localItems: BranchPickerItem[] = (local.localBranches || []).map((b: any) => ({
+    kind: "local",
+    name: String(b.name),
+    ...(b.track ? { track: String(b.track) } : {}),
+    isCurrent: Boolean(b.isCurrent || b.name === local.currentBranch)
+  }));
+  const remoteItems: BranchPickerItem[] = (local.remoteBranches || []).map((r: any) => ({
+    kind: "remote",
+    name: String(r.name),
+    isCurrent: false
+  }));
+  return [...localItems, ...remoteItems];
+}
+
+function renderBranchPickerList(): void {
+  const listEl = branchPickerPopover.querySelector<HTMLElement>(".wb-bp-list");
+  if (!listEl) return;
+  const groups = buildBranchPickerGroups(buildBranchPickerItems(), recentLocalBranchNames, branchPickerQuery);
+  branchPickerFlat = flattenBranchGroups(groups);
+  if (branchPickerActiveIndex >= branchPickerFlat.length) branchPickerActiveIndex = Math.max(0, branchPickerFlat.length - 1);
+  if (branchPickerActiveIndex < 0) branchPickerActiveIndex = 0;
+
+  if (branchPickerFlat.length === 0) {
+    listEl.innerHTML = `<div class="wb-bp-empty">没有匹配的分支</div>`;
+    return;
+  }
+
+  let html = "";
+  let index = 0;
+  for (const group of groups) {
+    html += `<div class="wb-bp-group">${escapeHtml(group.title)}</div>`;
+    for (const item of group.items) {
+      const active = index === branchPickerActiveIndex;
+      const slash = item.name.lastIndexOf("/");
+      const labelHtml =
+        slash > 0
+          ? `<span class="wb-bp-prefix">${escapeHtml(item.name.slice(0, slash + 1))}</span><span class="wb-bp-leaf ${item.isCurrent ? "is-current-name" : ""}">${escapeHtml(item.name.slice(slash + 1))}</span>`
+          : `<span class="wb-bp-leaf ${item.isCurrent ? "is-current-name" : ""}">${escapeHtml(item.name)}</span>`;
+      html += `
+        <button type="button" class="wb-bp-item spring-btn ${active ? "is-active" : ""}" role="option" aria-selected="${item.isCurrent ? "true" : "false"}" data-bp-index="${index}" title="${escapeHtml(item.name)}">
+          <span class="wb-bp-mark">${item.isCurrent ? "✓" : item.kind === "remote" ? "↗" : ""}</span>
+          <span class="wb-bp-name">${labelHtml}</span>
+          ${item.track ? `<span class="wb-bp-track">${escapeHtml(item.track)}</span>` : ""}
+        </button>`;
+      index++;
+    }
+  }
+  listEl.innerHTML = html;
+}
+
+function syncBranchPickerHighlight(shouldScroll: boolean): void {
+  branchPickerPopover.querySelectorAll<HTMLElement>("[data-bp-index]").forEach((el) => {
+    const isActive = Number(el.dataset.bpIndex) === branchPickerActiveIndex;
+    el.classList.toggle("is-active", isActive);
+    if (isActive && shouldScroll) el.scrollIntoView({ block: "nearest" });
+  });
+}
+
+function positionBranchPicker(): void {
+  const trigger = document.getElementById("btn-branch-picker") || branchPillsStrip.querySelector(".wb-branch-picker-trigger");
+  if (!trigger) return;
+  const box = trigger.getBoundingClientRect();
+  const rect = branchPickerPopover.getBoundingClientRect();
+  const left = Math.max(6, Math.min(box.left, window.innerWidth - rect.width - 8));
+  let top = box.bottom + 4;
+  if (top + rect.height > window.innerHeight - 8) top = Math.max(6, box.top - rect.height - 4);
+  branchPickerPopover.style.left = `${left}px`;
+  branchPickerPopover.style.top = `${top}px`;
+}
+
+function closeBranchPicker(restoreFocus = false): void {
+  if (!branchPickerOpen) return;
+  branchPickerOpen = false;
+  branchPickerPopover.hidden = true;
+  branchPickerPopover.innerHTML = "";
+  const trigger = document.getElementById("btn-branch-picker");
+  trigger?.setAttribute("aria-expanded", "false");
+  if (restoreFocus) trigger?.focus();
+}
+
+function toggleBranchPicker(): void {
+  if (branchPickerOpen) {
+    closeBranchPicker(true);
+    return;
+  }
+  hideContextMenu();
+  branchPickerQuery = "";
+  branchPickerOpen = true;
+  branchPickerFlat = flattenBranchGroups(buildBranchPickerGroups(buildBranchPickerItems(), recentLocalBranchNames, ""));
+  const currentIndex = branchPickerFlat.findIndex((item) => item.isCurrent);
+  branchPickerActiveIndex = currentIndex >= 0 ? currentIndex : 0;
+
+  branchPickerPopover.innerHTML = `
+    <div class="wb-bp-search-wrap">
+      <input type="text" class="wb-bp-search" placeholder="搜索分支名（本地 / 远程）…" aria-label="搜索分支名" autocomplete="off" />
+    </div>
+    <div class="wb-bp-list" role="listbox" aria-label="分支选项"></div>
+    <div class="wb-bp-footer"><span>↑↓ 移动 · Enter 检出</span><span>Esc 关闭</span></div>
+  `;
+  branchPickerPopover.hidden = false;
+
+  const listEl = branchPickerPopover.querySelector<HTMLElement>(".wb-bp-list")!;
+  const searchInput = branchPickerPopover.querySelector<HTMLInputElement>(".wb-bp-search")!;
+
+  listEl.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const row = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-bp-index]");
+    if (!row) return;
+    const idx = Number(row.dataset.bpIndex);
+    if (Number.isInteger(idx)) chooseBranchPickerItem(idx);
+  });
+
+  listEl.addEventListener("mouseover", (e) => {
+    const row = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-bp-index]");
+    if (!row) return;
+    const idx = Number(row.dataset.bpIndex);
+    if (Number.isInteger(idx) && idx !== branchPickerActiveIndex) {
+      branchPickerActiveIndex = idx;
+      syncBranchPickerHighlight(false);
+    }
+  });
+
+  searchInput.addEventListener("input", () => {
+    branchPickerQuery = searchInput.value;
+    branchPickerActiveIndex = 0;
+    renderBranchPickerList();
+  });
+
+  renderBranchPickerList();
+  document.getElementById("btn-branch-picker")?.setAttribute("aria-expanded", "true");
+  positionBranchPicker();
+  searchInput.focus();
+}
+
+// Persistent popover container: bind keyboard listener ONCE at module scope (never inside toggle).
+branchPickerPopover.addEventListener("keydown", (e) => {
+  if (!branchPickerOpen) return;
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    e.stopPropagation();
+    if (branchPickerFlat.length === 0) return;
+    const delta = e.key === "ArrowDown" ? 1 : -1;
+    branchPickerActiveIndex = (branchPickerActiveIndex + delta + branchPickerFlat.length) % branchPickerFlat.length;
+    syncBranchPickerHighlight(true);
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    e.stopPropagation();
+    if (branchPickerFlat[branchPickerActiveIndex]) chooseBranchPickerItem(branchPickerActiveIndex);
+  } else if (e.key === "Escape") {
+    e.preventDefault();
+    e.stopPropagation();
+    closeBranchPicker(true);
+  }
+});
+
+function chooseBranchPickerItem(index: number): void {
+  const item = branchPickerFlat[index];
+  if (!item) return;
+  closeBranchPicker(false);
+  if (item.kind === "remote") {
+    void runLocalGitAction("checkout", { target: item.name, createTracking: true });
+  } else {
+    if (item.name === localState?.currentBranch) return;
+    void runLocalGitAction("checkout", { target: item.name });
+  }
+}
+
+document.addEventListener("click", (e) => {
+  if (!branchPickerOpen) return;
+  const target = e.target as Node | null;
+  if (target && !branchPickerPopover.contains(target) && !branchPillsStrip.contains(target)) {
+    closeBranchPicker(false);
+  }
+});
+window.addEventListener("resize", () => closeBranchPicker(false));
+
 function hideContextMenu(): void {
   ctxMenu.hidden = true;
   ctxMenu.innerHTML = "";
@@ -1500,6 +1746,7 @@ document.addEventListener("click", (e) => {
 });
 
 function showPositionedMenu(x: number, y: number, html: string): void {
+  closeBranchPicker(false);
   ctxMenu.innerHTML = html;
   ctxMenu.hidden = false;
   const rect = ctxMenu.getBoundingClientRect();

@@ -7,6 +7,13 @@ import { fileURLToPath } from "node:url";
 import { renderBranchPillHtml, escapeHtml } from "../.tmp-test/render-helpers.mjs";
 import { layoutCanvasGraph } from "../.tmp-test/canvas-layout.mjs";
 import {
+  BRANCH_COMPACT_PILL_LIMIT,
+  buildBranchPickerGroups,
+  flattenBranchGroups,
+  shouldUseCompactBranchBar,
+  updateRecentBranches
+} from "../.tmp-test/branch-picker.mjs";
+import {
   extractStandaloneTokenFromHash,
   resolveSafeHttpRpcEndpoint
 } from "../.tmp-test/transport-helpers.mjs";
@@ -44,7 +51,8 @@ describe("Core & UI host decoupling", () => {
     "src/ui/canvas.ts",
     "src/ui/canvas-layout.ts",
     "src/ui/render-helpers.ts",
-    "src/ui/transport-helpers.ts"
+    "src/ui/transport-helpers.ts",
+    "src/ui/branch-picker.ts"
   ];
 
   for (const relPath of decoupledFiles) {
@@ -360,5 +368,91 @@ describe("Task 2.1 standalone HTTP transport helpers", () => {
     assert.equal(resolveSafeHttpRpcEndpoint("/api\\evil", "http:"), "/api/rpc");
     assert.equal(resolveSafeHttpRpcEndpoint("/custom/rpc", "file:"), "/api/rpc");
     assert.equal(resolveSafeHttpRpcEndpoint(undefined, "http:"), "/api/rpc");
+  });
+});
+
+describe("Compact searchable branch picker", () => {
+  const local = (name, extra = {}) => ({ kind: "local", name, isCurrent: false, ...extra });
+  const remote = (name) => ({ kind: "remote", name, isCurrent: false });
+
+  it("switches to compact dropdown bar only above BRANCH_COMPACT_PILL_LIMIT local branches", () => {
+    assert.equal(BRANCH_COMPACT_PILL_LIMIT, 6);
+    assert.equal(shouldUseCompactBranchBar(1), false);
+    assert.equal(shouldUseCompactBranchBar(6), false);
+    assert.equal(shouldUseCompactBranchBar(7), true);
+    assert.equal(shouldUseCompactBranchBar(50), true);
+  });
+
+  it("partitions current / recent / remaining local / remote without duplicates when query is empty", () => {
+    const groups = buildBranchPickerGroups(
+      [
+        local("main", { isCurrent: true }),
+        local("fix"),
+        local("vision"),
+        local("ui(add)"),
+        remote("origin/main"),
+        remote("origin/fix")
+      ],
+      ["fix", "fix", "vision"],
+      ""
+    );
+    assert.deepEqual(groups.map((g) => g.key), ["current", "recent", "local", "remote"]);
+    assert.deepEqual(groups[1].items.map((i) => i.name), ["fix", "vision"]);
+    assert.deepEqual(groups[2].items.map((i) => i.name), ["ui(add)"]);
+    const flat = flattenBranchGroups(groups);
+    assert.equal(flat.length, 6);
+    assert.equal(new Set(flat.map((i) => `${i.kind}:${i.name}`)).size, 6);
+  });
+
+  it("ranks exact > prefix > substring matches and filters out non-matches", () => {
+    const groups = buildBranchPickerGroups(
+      [
+        local("feature/search"),
+        local("feat"),
+        local("feature/user"),
+        local("my-feat"),
+        remote("origin/feat"),
+        local("other")
+      ],
+      [],
+      "FEAT"
+    );
+    assert.deepEqual(groups.map((g) => g.key), ["local", "remote"]);
+    assert.deepEqual(groups[0].items.map((i) => i.name), ["feat", "feature/search", "feature/user", "my-feat"]);
+    assert.deepEqual(groups[1].items.map((i) => i.name), ["origin/feat"]);
+    assert.equal(flattenBranchGroups(groups).length, 5);
+    assert.deepEqual(buildBranchPickerGroups([local("main")], [], "nonexistent").length, 0);
+  });
+
+  it("keeps recent branch history deduplicated, bounded, and free of the next branch", () => {
+    let recent = updateRecentBranches([], "main", "fix");
+    assert.deepEqual(recent, ["main"]);
+    recent = updateRecentBranches(recent, "fix", "vision");
+    assert.deepEqual(recent, ["fix", "main"]);
+    // Switching back to main: current branch excluded, previously left branch promoted
+    recent = updateRecentBranches(recent, "vision", "main");
+    assert.deepEqual(recent, ["vision", "fix"]);
+    // Same-branch re-render must not churn recent list
+    assert.deepEqual(updateRecentBranches(recent, "main", "main"), ["vision", "fix"]);
+    // Bounded to BRANCH_PICKER_RECENT_MAX (5)
+    for (const b of ["a", "b", "c", "d", "e", "f", "g"]) recent = updateRecentBranches(recent, b, "now");
+    assert.equal(recent.length, 5);
+    assert.equal(recent.includes("now"), false);
+  });
+
+  it("reuses spring-btn physics and project easing curve with escaped labels and hidden guard", () => {
+    const styles = fs.readFileSync(path.join(rootDir, "src/ui/styles.css"), "utf8");
+    const appSrc = fs.readFileSync(path.join(rootDir, "src/ui/app.ts"), "utf8");
+    const htmlSrc = fs.readFileSync(path.join(rootDir, "app.html"), "utf8");
+
+    assert.match(htmlSrc, /id="branch-picker-popover"[^>]*hidden/);
+    assert.match(styles, /\.wb-branch-picker\[hidden\]\s*\{\s*display:\s*none/);
+    assert.match(styles, /@keyframes wb-branch-picker-pop/);
+    assert.match(styles, /animation:\s*wb-branch-picker-pop 200ms cubic-bezier\(0\.22,\s*1,\s*0\.36,\s*1\)/);
+    assert.match(styles, /\.wb-branch-picker-trigger\[aria-expanded="true"\]\s+\.wb-branch-caret/);
+    assert.match(appSrc, /class="wb-bp-item spring-btn \$\{active \? "is-active" : ""\}"/);
+    assert.match(appSrc, /escapeHtml\(item\.name\)/);
+    assert.match(appSrc, /runLocalGitAction\("checkout", \{ target: item\.name, createTracking: true \}\)/);
+    assert.match(appSrc, /runLocalGitAction\("checkout", \{ target: item\.name \}\)/);
   });
 });

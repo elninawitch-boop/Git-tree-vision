@@ -62,6 +62,17 @@ try {
 
   await esbuild.build({
     absWorkingDir: rootDir,
+    entryPoints: [path.join(rootDir, "src", "ui", "branch-picker.ts")],
+    bundle: true,
+    platform: "node",
+    target: "node22",
+    format: "esm",
+    outfile: path.join(tmpDir, "branch-picker.mjs"),
+    logLevel: "warning"
+  });
+
+  await esbuild.build({
+    absWorkingDir: rootDir,
     entryPoints: [path.join(rootDir, "src", "mcp-schemas.ts")],
     bundle: true,
     platform: "node",
