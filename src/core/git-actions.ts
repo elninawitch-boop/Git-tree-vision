@@ -352,6 +352,7 @@ export class GitWorkbenchEngine {
   private readonly tokenStore: TokenStore;
   private readonly ctx: EngineContext;
   private lastWatchedRepoCandidate?: string;
+  private pendingWatch?: { repo: string; promise: Promise<void> };
   private lastSavedStateJson?: string;
 
   constructor(options?: string | { dataDir?: string }) {
@@ -382,7 +383,8 @@ export class GitWorkbenchEngine {
       hasConfiguredToken: () => this.tokenStore.hasConfiguredToken(),
       inspectLocalPath: (inputPath?: string) => this.inspectLocalPath(inputPath),
       detectInProgressGitOp: (repoRoot: string) => this.detectInProgressGitOp(repoRoot),
-      ensureWatchingRepo: (repoRoot: string) => this.ensureWatchingRepo(repoRoot),
+      ensureWatchingRepo: (repoRoot: string, baselineVersion?: string) =>
+        this.ensureWatchingRepo(repoRoot, baselineVersion),
       runGit
     };
     // One-time cleanup: a legacy plaintext token found in state.json is kept in memory for this
@@ -669,7 +671,7 @@ export class GitWorkbenchEngine {
   onRepoChange(listener: (ev: RepoVersionSnapshot) => void): () => void {
     this.changeListeners.add(listener);
     if (this.lastWatchedRepoCandidate) {
-      this.ensureWatchingRepo(this.lastWatchedRepoCandidate);
+      void this.ensureWatchingRepo(this.lastWatchedRepoCandidate);
     }
     return () => {
       this.changeListeners.delete(listener);
@@ -677,19 +679,41 @@ export class GitWorkbenchEngine {
   }
 
   dispose(): void {
+    this.pendingWatch = undefined;
     this.repoWatcher.dispose();
     this.changeListeners.clear();
   }
 
-  private ensureWatchingRepo(repoRoot: string): void {
+  private ensureWatchingRepo(repoRoot: string, baselineVersion?: string): Promise<void> {
     const resolved = path.resolve(repoRoot);
     this.lastWatchedRepoCandidate = resolved;
-    if (this.changeListeners.size === 0) return;
-    if (this.repoWatcher.getWatchedRepo() === resolved) return;
-    void this.repoWatcher.watch(resolved, async () => {
+    if (this.changeListeners.size === 0) {
+      if (baselineVersion) {
+        this.lastEmittedVersionByRepo.set(resolved, baselineVersion);
+      }
+      return Promise.resolve();
+    }
+    if (this.repoWatcher.getAttachedRepo() === resolved) {
+      return Promise.resolve();
+    }
+    if (this.pendingWatch?.repo === resolved) {
+      return this.pendingWatch.promise;
+    }
+    if (baselineVersion) {
+      this.lastEmittedVersionByRepo.set(resolved, baselineVersion);
+    }
+
+    const checkAndEmit = async (seedOnlyIfUnset = false): Promise<void> => {
+      if (this.repoWatcher.getAttachedRepo() !== resolved || this.changeListeners.size === 0) {
+        return;
+      }
       const snap = await computeRepoVersion(resolved);
       if (!snap) return;
       const prev = this.lastEmittedVersionByRepo.get(resolved);
+      if (seedOnlyIfUnset && prev === undefined) {
+        this.lastEmittedVersionByRepo.set(resolved, snap.version);
+        return;
+      }
       if (prev === snap.version) return;
       this.lastEmittedVersionByRepo.set(resolved, snap.version);
       for (const listener of this.changeListeners) {
@@ -699,7 +723,25 @@ export class GitWorkbenchEngine {
           // ignore listener error
         }
       }
-    });
+    };
+
+    const watchPromise = this.repoWatcher
+      .watch(resolved, () => {
+        void checkAndEmit(false);
+      })
+      .then(() => {
+        if (this.repoWatcher.getAttachedRepo() === resolved) {
+          void checkAndEmit(true);
+        }
+      })
+      .finally(() => {
+        if (this.pendingWatch?.promise === watchPromise) {
+          this.pendingWatch = undefined;
+        }
+      });
+
+    this.pendingWatch = { repo: resolved, promise: watchPromise };
+    return watchPromise;
   }
 
   async pollRepoState(
@@ -722,7 +764,7 @@ export class GitWorkbenchEngine {
       return { isGitRepo: false, version: "" };
     }
     this.lastEmittedVersionByRepo.set(repoRoot, snap.version);
-    this.ensureWatchingRepo(repoRoot);
+    await this.ensureWatchingRepo(repoRoot, snap.version);
     return { isGitRepo: true, ...snap };
   }
 
@@ -979,7 +1021,7 @@ export class GitWorkbenchEngine {
 
     return this.repoWatcher.withMuted(
       () => this.executeMutatingGitAction(args as GitActionArgs & { action: Exclude<GitActionName, "open_terminal"> }, resolvedDir),
-      true
+      false
     );
   }
 

@@ -1160,3 +1160,49 @@ describe("Shared data directory discovery & live sync", () => {
     }
   });
 });
+
+describe("W6 annotated and lightweight tag peeling", () => {
+  it("resolves annotated tags to their peeled commit SHA across inspection, canvas_data, and history refs", async () => {
+    const env = createTempEnv();
+    try {
+      const headSha = revParse(env.repo, "HEAD");
+      git(env.repo, ["tag", "-a", "v1.0.0", "-m", "release v1.0.0"]);
+      git(env.repo, ["tag", "v0.1-light"]);
+
+      const tagObjectSha = revParse(env.repo, "v1.0.0");
+      const peeledSha = revParse(env.repo, "v1.0.0^{}");
+      assert.notEqual(tagObjectSha, headSha);
+      assert.equal(peeledSha, headSha);
+
+      const inspection = await env.engine.inspectLocalPath(env.repo);
+      assert.equal(inspection.isGitRepo, true);
+      const inspAnnotated = inspection.tags?.find((t) => t.name === "v1.0.0");
+      const inspLight = inspection.tags?.find((t) => t.name === "v0.1-light");
+      assert.equal(inspAnnotated?.sha, headSha.slice(0, 7));
+      assert.equal(inspLight?.sha, headSha.slice(0, 7));
+
+      const canvasRes = await env.engine.localGraphOp({
+        op: "canvas_data",
+        repositoryId: inspection.repoId,
+        repoPath: env.repo
+      });
+      const canvasAnnotated = canvasRes.data.tags.find((t) => t.name === "v1.0.0");
+      const canvasLight = canvasRes.data.tags.find((t) => t.name === "v0.1-light");
+      assert.equal(canvasAnnotated?.sha, headSha);
+      assert.equal(canvasLight?.sha, headSha);
+
+      const historyRes = await env.engine.localGraphOp({
+        op: "history",
+        repositoryId: inspection.repoId,
+        repoPath: env.repo,
+        query: { limit: 10 }
+      });
+      const histAnnotated = historyRes.data.refs.find((r) => r.name === "refs/tags/v1.0.0");
+      const histLight = historyRes.data.refs.find((r) => r.name === "refs/tags/v0.1-light");
+      assert.equal(histAnnotated?.target, headSha);
+      assert.equal(histLight?.target, headSha);
+    } finally {
+      env.cleanup();
+    }
+  });
+});

@@ -27678,7 +27678,7 @@ var require_dist = __commonJS({
 });
 
 // src/server.ts
-import fsp3 from "node:fs/promises";
+import fsp4 from "node:fs/promises";
 import path4 from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -37481,7 +37481,7 @@ function N3(Z, $, J, X, V) {
 import { execFile as execFile4, spawn as spawn3 } from "node:child_process";
 import crypto3 from "node:crypto";
 import fs4 from "node:fs";
-import fsp2 from "node:fs/promises";
+import fsp3 from "node:fs/promises";
 import os3 from "node:os";
 import path3 from "node:path";
 import { promisify as promisify4 } from "node:util";
@@ -38876,14 +38876,439 @@ async function fetchGitHubApi(endpoint, resolveToken, token) {
 }
 
 // src/core/repo-inspect.ts
+import crypto2 from "node:crypto";
+import fs2 from "node:fs";
+import fsp2 from "node:fs/promises";
+import os from "node:os";
+import path2 from "node:path";
+
+// src/core/repo-watcher.ts
+import { execFile as execFile2 } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
+import { promisify as promisify2 } from "node:util";
+var execFileAsync2 = promisify2(execFile2);
+var WATCHED_ROOT_FILES = /* @__PURE__ */ new Set([
+  "HEAD",
+  "index",
+  "packed-refs",
+  "FETCH_HEAD",
+  "MERGE_HEAD",
+  "REBASE_HEAD",
+  "CHERRY_PICK_HEAD",
+  "ORIG_HEAD"
+]);
+var REF_TOP_DIRS = ["heads", "remotes", "tags"];
+var MAX_REF_SUBDIR_DEPTH = 4;
+var MAX_WORKTREE_DEPTH = 4;
+var MAX_WORKTREE_WATCHERS = 150;
+var MAX_DIRTY_STAT_FILES = 500;
+var MAX_DIRTY_HASH_FILES = 200;
+var MAX_DIRTY_HASH_FILE_BYTES = 128 * 1024;
+var MAX_DIRTY_HASH_TOTAL_BYTES = 2 * 1024 * 1024;
+var IGNORED_WORKTREE_DIRS = /* @__PURE__ */ new Set([
+  ".git",
+  "node_modules",
+  "dist",
+  "build",
+  "out",
+  "coverage",
+  ".next",
+  ".nuxt",
+  ".svelte-kit",
+  ".turbo",
+  ".cache",
+  ".venv",
+  "venv",
+  "__pycache__",
+  "target",
+  ".gradle",
+  ".idea",
+  ".vs",
+  ".tmp-test",
+  ".tmp-verify",
+  ".tmp-e2e"
+]);
+function isIgnoredWorktreeDirName(name) {
+  const lower = name.toLowerCase();
+  return IGNORED_WORKTREE_DIRS.has(lower) || lower.startsWith(".tmp-");
+}
+function isIgnoredWorktreeFilename(filename) {
+  if (!filename) return false;
+  const base = path.basename(filename).toLowerCase();
+  if (!base) return true;
+  if (base === ".git" || base === ".ds_store" || base === "thumbs.db" || base === "4913") {
+    return true;
+  }
+  if (base.endsWith(".lock") || base.endsWith(".tmp") || base.endsWith(".temp") || base.endsWith(".swp") || base.endsWith(".swo") || base.endsWith(".swx") || base.endsWith(".bak") || base.endsWith("~") || base.startsWith(".#") || base.startsWith("#") && base.endsWith("#")) {
+    return true;
+  }
+  return false;
+}
+function sha256Short(input2) {
+  return crypto.createHash("sha256").update(input2).digest("hex").slice(0, 16);
+}
+async function execGitQuiet(repoRoot, args) {
+  try {
+    const { stdout } = await execFileAsync2("git", ["-C", repoRoot, ...args], {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 5e3,
+      maxBuffer: 2 * 1024 * 1024,
+      env: {
+        ...process.env,
+        GIT_OPTIONAL_LOCKS: "0",
+        GIT_TERMINAL_PROMPT: "0",
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: "core.quotepath",
+        GIT_CONFIG_VALUE_0: "false"
+      }
+    });
+    return { code: 0, stdout: stdout || "" };
+  } catch (err) {
+    return {
+      code: typeof err?.code === "number" ? err.code : 1,
+      stdout: typeof err?.stdout === "string" ? err.stdout : ""
+    };
+  }
+}
+function resolveGitDirsSync(repoRoot) {
+  const resolvedRoot = path.resolve(repoRoot);
+  const dotGit = path.join(resolvedRoot, ".git");
+  try {
+    const stat = fs.lstatSync(dotGit);
+    if (stat.isDirectory()) {
+      return { gitDir: dotGit, commonDir: dotGit };
+    }
+    if (stat.isFile()) {
+      const content = fs.readFileSync(dotGit, "utf8");
+      const match = /^gitdir:\s*(.+)$/im.exec(content);
+      if (!match) return void 0;
+      const rawGitDir = match[1].trim();
+      const gitDir = path.isAbsolute(rawGitDir) ? path.resolve(rawGitDir) : path.resolve(resolvedRoot, rawGitDir);
+      let commonDir = gitDir;
+      const commonDirFile = path.join(gitDir, "commondir");
+      try {
+        if (fs.existsSync(commonDirFile)) {
+          const rawCommon = fs.readFileSync(commonDirFile, "utf8").trim();
+          if (rawCommon) {
+            commonDir = path.isAbsolute(rawCommon) ? path.resolve(rawCommon) : path.resolve(gitDir, rawCommon);
+          }
+        }
+      } catch {
+        commonDir = gitDir;
+      }
+      return { gitDir, commonDir };
+    }
+  } catch {
+    return void 0;
+  }
+  return void 0;
+}
+async function resolveGitDirs(repoRoot) {
+  const fast = resolveGitDirsSync(repoRoot);
+  if (fast) return fast;
+  const [gitDirRes, commonDirRes] = await Promise.all([
+    execGitQuiet(repoRoot, ["rev-parse", "--absolute-git-dir"]),
+    execGitQuiet(repoRoot, ["rev-parse", "--git-common-dir"])
+  ]);
+  if (gitDirRes.code !== 0) return void 0;
+  const gitDirRaw = gitDirRes.stdout.trim();
+  if (!gitDirRaw) return void 0;
+  const gitDir = path.resolve(gitDirRaw);
+  const commonRaw = commonDirRes.code === 0 ? commonDirRes.stdout.trim() : "";
+  const commonDir = commonRaw ? path.isAbsolute(commonRaw) ? path.resolve(commonRaw) : path.resolve(repoRoot, commonRaw) : gitDir;
+  return { gitDir, commonDir };
+}
+async function computeRepoVersion(repoRoot) {
+  const resolved = path.resolve(repoRoot);
+  const [branchRes, refsRes, statusRes] = await Promise.all([
+    execGitQuiet(resolved, ["rev-parse", "--abbrev-ref", "HEAD"]),
+    execGitQuiet(resolved, ["show-ref", "--head"]),
+    execGitQuiet(resolved, ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"])
+  ]);
+  if (refsRes.code !== 0 && branchRes.code !== 0 && statusRes.code !== 0) {
+    return void 0;
+  }
+  let headSha = "";
+  for (const line of refsRes.stdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const match = /^([0-9a-f]{40,64})\s+HEAD$/i.exec(trimmed);
+    if (match) {
+      headSha = match[1];
+      break;
+    }
+  }
+  const branch = branchRes.code === 0 ? branchRes.stdout.trim() || "HEAD" : "HEAD";
+  const refsHash = sha256Short(refsRes.stdout);
+  const tokens = statusRes.stdout.split("\0");
+  const dirtyPaths = [];
+  const seenDirty = /* @__PURE__ */ new Set();
+  let workingTreeTotal = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    const entry = tokens[i];
+    if (!entry || entry.length < 4) continue;
+    const x = entry[0];
+    const y = entry[1];
+    const relPath = entry.slice(3);
+    workingTreeTotal += 1;
+    if (relPath && !seenDirty.has(relPath) && dirtyPaths.length < MAX_DIRTY_STAT_FILES) {
+      seenDirty.add(relPath);
+      dirtyPaths.push(relPath);
+    }
+    if ((x === "R" || y === "R" || x === "C" || y === "C") && i + 1 < tokens.length) {
+      i += 1;
+    }
+  }
+  const dirtyEntries = [];
+  let hashedFiles = 0;
+  let hashedBytes = 0;
+  for (const relPath of dirtyPaths) {
+    const fullPath = path.join(resolved, relPath);
+    try {
+      const st = await fsp.lstat(fullPath);
+      if (st.isFile()) {
+        let stamp = `${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+        if (st.size <= MAX_DIRTY_HASH_FILE_BYTES && hashedFiles < MAX_DIRTY_HASH_FILES && hashedBytes + st.size <= MAX_DIRTY_HASH_TOTAL_BYTES) {
+          try {
+            const buf = await fsp.readFile(fullPath);
+            hashedFiles += 1;
+            hashedBytes += buf.length;
+            const contentHash = crypto.createHash("sha256").update(buf).digest("hex").slice(0, 12);
+            stamp += `:${contentHash}`;
+          } catch {
+          }
+        }
+        dirtyEntries.push(`${relPath}	file:${stamp}`);
+      } else if (st.isSymbolicLink()) {
+        dirtyEntries.push(`${relPath}	link:${st.size}:${st.mtimeMs}`);
+      } else {
+        dirtyEntries.push(`${relPath}	other:${st.size}:${st.mtimeMs}`);
+      }
+    } catch {
+      dirtyEntries.push(`${relPath}	missing`);
+    }
+  }
+  const statusHash = sha256Short(statusRes.stdout + "\0" + dirtyEntries.join("\n"));
+  const version2 = sha256Short([branch, headSha, refsHash, statusHash].join("\0"));
+  return {
+    repoRoot: resolved,
+    branch,
+    headSha,
+    refsHash,
+    workingTreeTotal,
+    version: version2
+  };
+}
+var RepoWatcher = class {
+  debounceMs;
+  watchers = /* @__PURE__ */ new Map();
+  watchedRepo;
+  attachedRepo;
+  onChange;
+  debounceTimer;
+  muteDepth = 0;
+  pendingWhileMuted = false;
+  watchEpoch = 0;
+  disposed = true;
+  constructor(options = {}) {
+    this.debounceMs = Math.max(20, options.debounceMs ?? 220);
+  }
+  getAttachedRepo() {
+    return this.attachedRepo;
+  }
+  getWatchedRepo() {
+    return this.attachedRepo;
+  }
+  async watch(repoRoot, onChange) {
+    this.dispose();
+    const myEpoch = this.watchEpoch;
+    const resolved = path.resolve(repoRoot);
+    this.disposed = false;
+    this.watchedRepo = resolved;
+    this.onChange = onChange;
+    let dirs = resolveGitDirsSync(resolved);
+    if (!dirs) {
+      dirs = await resolveGitDirs(resolved);
+    }
+    if (!dirs || this.disposed || this.watchEpoch !== myEpoch || this.watchedRepo !== resolved) {
+      if (!dirs && this.watchEpoch === myEpoch) {
+        this.dispose();
+      }
+      return;
+    }
+    this.attachDirWatcher(dirs.gitDir, (filename) => {
+      if (!filename) return true;
+      const base = path.basename(filename);
+      if (base.endsWith(".lock")) return false;
+      return WATCHED_ROOT_FILES.has(base);
+    });
+    if (dirs.commonDir !== dirs.gitDir) {
+      this.attachDirWatcher(dirs.commonDir, (filename) => {
+        if (!filename) return true;
+        const base = path.basename(filename);
+        if (base.endsWith(".lock")) return false;
+        return base === "packed-refs" || base === "HEAD";
+      });
+    }
+    const refsRoot = path.join(dirs.commonDir, "refs");
+    for (const top of REF_TOP_DIRS) {
+      const topDir = path.join(refsRoot, top);
+      this.watchRefDirTree(topDir, 0);
+    }
+    this.watchWorktreeDirTree(resolved, 0, { count: 0 });
+    this.attachedRepo = resolved;
+  }
+  mute() {
+    this.muteDepth += 1;
+  }
+  unmute(forceEmit = false) {
+    if (this.muteDepth === 0) return;
+    this.muteDepth -= 1;
+    if (this.muteDepth === 0) {
+      const shouldEmit = this.pendingWhileMuted || forceEmit;
+      this.pendingWhileMuted = false;
+      if (shouldEmit && !this.disposed && this.watchedRepo && this.onChange) {
+        this.scheduleEmit();
+      }
+    }
+  }
+  async withMuted(fn, forceEmitAfter = false) {
+    const epoch = this.watchEpoch;
+    this.mute();
+    try {
+      return await fn();
+    } finally {
+      if (this.watchEpoch === epoch) {
+        this.unmute(forceEmitAfter);
+      }
+    }
+  }
+  dispose() {
+    this.watchEpoch += 1;
+    this.disposed = true;
+    this.watchedRepo = void 0;
+    this.attachedRepo = void 0;
+    this.onChange = void 0;
+    this.muteDepth = 0;
+    this.pendingWhileMuted = false;
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = void 0;
+    }
+    for (const watcher of this.watchers.values()) {
+      try {
+        watcher.close();
+      } catch {
+      }
+    }
+    this.watchers.clear();
+  }
+  watchWorktreeDirTree(dirPath, depth, counter) {
+    if (this.disposed || depth > MAX_WORKTREE_DEPTH || counter.count >= MAX_WORKTREE_WATCHERS) return;
+    if (!fs.existsSync(dirPath)) return;
+    const added = this.attachDirWatcher(dirPath, (filename) => {
+      if (isIgnoredWorktreeFilename(filename)) return false;
+      if (filename && isIgnoredWorktreeDirName(filename)) return false;
+      if (filename && depth < MAX_WORKTREE_DEPTH && counter.count < MAX_WORKTREE_WATCHERS) {
+        const candidate = path.join(dirPath, filename);
+        try {
+          const st = fs.lstatSync(candidate);
+          if (st.isDirectory() && !isIgnoredWorktreeDirName(path.basename(candidate))) {
+            this.watchWorktreeDirTree(candidate, depth + 1, counter);
+          }
+        } catch {
+        }
+      }
+      return true;
+    });
+    if (added) {
+      counter.count += 1;
+    }
+    try {
+      for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+        if (counter.count >= MAX_WORKTREE_WATCHERS) break;
+        if (!entry.isDirectory()) continue;
+        if (isIgnoredWorktreeDirName(entry.name)) continue;
+        this.watchWorktreeDirTree(path.join(dirPath, entry.name), depth + 1, counter);
+      }
+    } catch {
+    }
+  }
+  watchRefDirTree(dirPath, depth) {
+    if (this.disposed || depth > MAX_REF_SUBDIR_DEPTH) return;
+    if (!fs.existsSync(dirPath)) return;
+    this.attachDirWatcher(dirPath, (filename) => {
+      if (filename && filename.endsWith(".lock")) return false;
+      if (filename && depth < MAX_REF_SUBDIR_DEPTH) {
+        const candidate = path.join(dirPath, filename);
+        try {
+          if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+            this.watchRefDirTree(candidate, depth + 1);
+          }
+        } catch {
+        }
+      }
+      return true;
+    });
+    try {
+      for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          this.watchRefDirTree(path.join(dirPath, entry.name), depth + 1);
+        }
+      }
+    } catch {
+    }
+  }
+  attachDirWatcher(dirPath, accept) {
+    const key = process.platform === "win32" ? path.resolve(dirPath).toLowerCase() : path.resolve(dirPath);
+    if (this.watchers.has(key) || !fs.existsSync(dirPath)) return false;
+    try {
+      const watcher = fs.watch(dirPath, { persistent: false }, (_eventType, rawFilename) => {
+        if (this.disposed) return;
+        const filename = rawFilename ? String(rawFilename) : null;
+        if (!accept(filename)) return;
+        if (this.muteDepth > 0) {
+          this.pendingWhileMuted = true;
+          return;
+        }
+        this.scheduleEmit();
+      });
+      watcher.on("error", () => {
+        this.watchers.delete(key);
+        try {
+          watcher.close();
+        } catch {
+        }
+      });
+      this.watchers.set(key, watcher);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  scheduleEmit() {
+    if (this.disposed || !this.watchedRepo || !this.onChange) return;
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+    }
+    const targetRepo = this.watchedRepo;
+    this.debounceTimer = setTimeout(() => {
+      this.debounceTimer = void 0;
+      if (this.disposed || this.watchedRepo !== targetRepo || !this.onChange) return;
+      this.onChange({ repoRoot: targetRepo, timestamp: Date.now() });
+    }, this.debounceMs);
+    this.debounceTimer.unref?.();
+  }
+};
+
+// src/core/repo-inspect.ts
 function makeRepoId(repoRoot) {
   const norm = process.platform === "win32" ? repoRoot.toLowerCase() : repoRoot;
-  const hash2 = crypto.createHash("sha256").update(norm).digest("hex").slice(0, 12);
+  const hash2 = crypto2.createHash("sha256").update(norm).digest("hex").slice(0, 12);
   return `repo_${hash2}`;
 }
 function pushRecentPathOrRemote(list, item, max = 15) {
@@ -38893,17 +39318,17 @@ function pushRecentPathOrRemote(list, item, max = 15) {
 }
 function tagsRefParse(stdout) {
   return stdout.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 60).map((line) => {
-    const [name, sha] = line.split("	");
-    return { name: name || "", sha: sha || "" };
+    const [name, sha, peeledSha] = line.split("	");
+    return { name: name || "", sha: peeledSha || sha || "" };
   }).filter((t) => t.name);
 }
 async function inspectLocalPathData(ctx, inputPath) {
   const state = ctx.getState();
   const targetRaw = inputPath && inputPath.trim() || state.activePath || process.cwd();
-  const resolved = path.resolve(targetRaw);
+  const resolved = path2.resolve(targetRaw);
   let stat;
   try {
-    stat = await fsp.stat(resolved);
+    stat = await fsp2.stat(resolved);
   } catch {
     return {
       requestedPath: targetRaw,
@@ -38913,18 +39338,18 @@ async function inspectLocalPathData(ctx, inputPath) {
       error: `\u8DEF\u5F84\u4E0D\u5B58\u5728\u6216\u65E0\u6CD5\u8BBF\u95EE: ${resolved}`
     };
   }
-  const dirPath = stat.isDirectory() ? resolved : path.dirname(resolved);
+  const dirPath = stat.isDirectory() ? resolved : path2.dirname(resolved);
   const topRes = await ctx.runGit(dirPath, ["rev-parse", "--show-toplevel"], { allowFailure: true });
   if (topRes.code !== 0 || !topRes.stdout.trim()) {
     const bareRes = await ctx.runGit(dirPath, ["rev-parse", "--is-bare-repository"], { allowFailure: true });
     if (bareRes.code !== 0 || bareRes.stdout.trim() !== "true") {
       const childGitRepos = [];
       try {
-        const entries = await fsp.readdir(dirPath, { withFileTypes: true });
+        const entries = await fsp2.readdir(dirPath, { withFileTypes: true });
         for (const entry of entries) {
           if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
-          const childFull = path.join(dirPath, entry.name);
-          if (fs.existsSync(path.join(childFull, ".git"))) {
+          const childFull = path2.join(dirPath, entry.name);
+          if (fs2.existsSync(path2.join(childFull, ".git"))) {
             childGitRepos.push({ name: entry.name, path: childFull });
           }
         }
@@ -38941,13 +39366,13 @@ async function inspectLocalPathData(ctx, inputPath) {
       };
     }
   }
-  const repoRoot = topRes.stdout.trim() ? path.resolve(topRes.stdout.trim()) : dirPath;
+  const repoRoot = topRes.stdout.trim() ? path2.resolve(topRes.stdout.trim()) : dirPath;
   const repoId = makeRepoId(repoRoot);
   state.repoIdMap[repoId] = repoRoot;
   state.activePath = repoRoot;
   state.recentPaths = pushRecentPathOrRemote(state.recentPaths, repoRoot);
   ctx.saveState();
-  const [symHead, headRev, headsRes, remotesRefRes, tagsRes, remoteVRes, statusRes, stashRes] = await Promise.all([
+  const [symHead, headRev, headsRes, remotesRefRes, tagsRes, remoteVRes, statusRes, stashRes, versionSnap] = await Promise.all([
     ctx.runGit(repoRoot, ["symbolic-ref", "--quiet", "--short", "HEAD"], { allowFailure: true }),
     ctx.runGit(repoRoot, ["rev-parse", "--verify", "HEAD"], { allowFailure: true }),
     ctx.runGit(
@@ -38967,12 +39392,13 @@ async function inspectLocalPathData(ctx, inputPath) {
     ),
     ctx.runGit(
       repoRoot,
-      ["for-each-ref", "--sort=-creatordate", "--format=%(refname:short)%09%(objectname:short)", "refs/tags"],
+      ["for-each-ref", "--sort=-creatordate", "--format=%(refname:short)%09%(objectname:short)%09%(*objectname:short)", "refs/tags"],
       { allowFailure: true }
     ),
     ctx.runGit(repoRoot, ["remote", "-v"], { allowFailure: true }),
-    ctx.runGit(repoRoot, ["status", "--porcelain=v1", "-uall"], { allowFailure: true }),
-    ctx.runGit(repoRoot, ["stash", "list"], { allowFailure: true })
+    ctx.runGit(repoRoot, ["--no-optional-locks", "status", "--porcelain=v1", "-uall"], { allowFailure: true }),
+    ctx.runGit(repoRoot, ["stash", "list"], { allowFailure: true }),
+    computeRepoVersion(repoRoot)
   ]);
   const headSha = headRev.code === 0 ? headRev.stdout.trim() : void 0;
   const symName = symHead.code === 0 ? symHead.stdout.trim() : "";
@@ -38995,8 +39421,8 @@ async function inspectLocalPathData(ctx, inputPath) {
     };
   }).filter((b) => b.name);
   const remoteBranches = remotesRefRes.stdout.split("\n").map((l) => l.trim()).filter(Boolean).map((line) => {
-    const [name, sha] = line.split("	");
-    return { name: name || "", sha: sha || "" };
+    const [name, sha, peeledSha] = line.split("	");
+    return { name: name || "", sha: peeledSha || sha || "" };
   }).filter((b) => b.name && !b.name.endsWith("/HEAD") && b.name.includes("/"));
   const tags = tagsRefParse(tagsRes.stdout);
   const remoteMap = /* @__PURE__ */ new Map();
@@ -39029,14 +39455,14 @@ async function inspectLocalPathData(ctx, inputPath) {
     }
   }
   const stashCount = stashRes.stdout.split("\n").map((s) => s.trim()).filter(Boolean).length;
-  ctx.ensureWatchingRepo(repoRoot);
+  await ctx.ensureWatchingRepo(repoRoot, versionSnap?.version);
   return {
     requestedPath: targetRaw,
     resolvedPath: repoRoot,
     exists: true,
     isGitRepo: true,
     repoId,
-    repoName: path.basename(repoRoot) || repoRoot,
+    repoName: path2.basename(repoRoot) || repoRoot,
     currentBranch,
     detachedHead,
     headSha,
@@ -39050,7 +39476,8 @@ async function inspectLocalPathData(ctx, inputPath) {
       untracked,
       total: staged + modified + untracked,
       stashCount
-    }
+    },
+    ...versionSnap ? { repoVersion: versionSnap.version } : {}
   };
 }
 async function browseDirectories(targetPath) {
@@ -39059,16 +39486,16 @@ async function browseDirectories(targetPath) {
     const shortcuts = [
       { name: `\u5F53\u524D\u5DE5\u4F5C\u533A (${process.cwd()})`, path: process.cwd() },
       { name: `\u7528\u6237\u4E3B\u76EE\u5F55 (${os.homedir()})`, path: os.homedir() },
-      { name: "Desktop (\u684C\u9762)", path: path.join(os.homedir(), "Desktop") },
-      { name: "Documents (\u6587\u6863)", path: path.join(os.homedir(), "Documents") },
-      { name: "Downloads (\u4E0B\u8F7D)", path: path.join(os.homedir(), "Downloads") }
+      { name: "Desktop (\u684C\u9762)", path: path2.join(os.homedir(), "Desktop") },
+      { name: "Documents (\u6587\u6863)", path: path2.join(os.homedir(), "Documents") },
+      { name: "Downloads (\u4E0B\u8F7D)", path: path2.join(os.homedir(), "Downloads") }
     ];
     for (const sc of shortcuts) {
-      if (fs.existsSync(sc.path)) {
+      if (fs2.existsSync(sc.path)) {
         entries.push({
           name: sc.name,
           path: sc.path,
-          isGitRepo: fs.existsSync(path.join(sc.path, ".git")),
+          isGitRepo: fs2.existsSync(path2.join(sc.path, ".git")),
           kind: "shortcut"
         });
       }
@@ -39076,7 +39503,7 @@ async function browseDirectories(targetPath) {
     if (process.platform === "win32") {
       for (let code = 65; code <= 90; code++) {
         const drive = `${String.fromCharCode(code)}:\\`;
-        if (fs.existsSync(drive)) {
+        if (fs2.existsSync(drive)) {
           entries.push({ name: `\u672C\u5730\u78C1\u76D8 (${drive})`, path: drive, isGitRepo: false, kind: "drive" });
         }
       }
@@ -39091,21 +39518,21 @@ async function browseDirectories(targetPath) {
       entries
     };
   }
-  const resolved = path.resolve(targetPath);
-  const parsed = path.parse(resolved);
+  const resolved = path2.resolve(targetPath);
+  const parsed = path2.parse(resolved);
   const isDriveRoot = resolved === parsed.root;
-  const parentPath = isDriveRoot ? "__DRIVES__" : path.dirname(resolved);
-  const currentIsGitRepo = fs.existsSync(path.join(resolved, ".git"));
+  const parentPath = isDriveRoot ? "__DRIVES__" : path2.dirname(resolved);
+  const currentIsGitRepo = fs2.existsSync(path2.join(resolved, ".git"));
   const SKIP_DIRS = /* @__PURE__ */ new Set(["$recycle.bin", "system volume information", "node_modules", ".git"]);
-  const rawEntries = await fsp.readdir(resolved, { withFileTypes: true });
+  const rawEntries = await fsp2.readdir(resolved, { withFileTypes: true });
   const dirs = [];
   for (const d2 of rawEntries) {
     if (!d2.isDirectory()) continue;
     if (SKIP_DIRS.has(d2.name.toLowerCase())) continue;
-    const full = path.join(resolved, d2.name);
+    const full = path2.join(resolved, d2.name);
     let isGit = false;
     try {
-      isGit = fs.existsSync(path.join(full, ".git"));
+      isGit = fs2.existsSync(path2.join(full, ".git"));
     } catch {
     }
     dirs.push({ name: d2.name, path: full, isGitRepo: isGit, kind: "dir" });
@@ -39133,8 +39560,8 @@ async function detectInProgressGitOp(repoRoot, runGit2) {
   const checkExists = (p2) => {
     const trimmed = p2.trim();
     if (!trimmed) return false;
-    const full = path.isAbsolute(trimmed) ? trimmed : path.resolve(repoRoot, trimmed);
-    return fs.existsSync(full);
+    const full = path2.isAbsolute(trimmed) ? trimmed : path2.resolve(repoRoot, trimmed);
+    return fs2.existsSync(full);
   };
   let kind = null;
   if (checkExists(rebaseMergePath.stdout) || checkExists(rebaseApplyPath.stdout)) kind = "rebase";
@@ -39229,7 +39656,7 @@ async function buildLocalRichDiff(repoPath, runGit2, base, head) {
   const files = results.filter(Boolean);
   return {
     source: "local",
-    repoName: path.basename(repoPath),
+    repoName: path2.basename(repoPath),
     base_commit: baseMeta,
     commits: [
       {
@@ -39251,7 +39678,7 @@ async function buildWorkingTreeStatus(ctx, repoRoot) {
   }
   const statusRes = await ctx.runGit(
     inspection.resolvedPath,
-    ["status", "--porcelain=v1", "-z", "-uall"],
+    ["--no-optional-locks", "status", "--porcelain=v1", "-z", "-uall"],
     { allowFailure: true }
   );
   const tokens = statusRes.stdout.split("\0");
@@ -39303,246 +39730,6 @@ async function buildWorkingTreeStatus(ctx, repoRoot) {
     files
   };
 }
-
-// src/core/repo-watcher.ts
-import { execFile as execFile2 } from "node:child_process";
-import crypto2 from "node:crypto";
-import fs2 from "node:fs";
-import path2 from "node:path";
-import { promisify as promisify2 } from "node:util";
-var execFileAsync2 = promisify2(execFile2);
-var WATCHED_ROOT_FILES = /* @__PURE__ */ new Set([
-  "HEAD",
-  "index",
-  "packed-refs",
-  "FETCH_HEAD",
-  "MERGE_HEAD",
-  "REBASE_HEAD",
-  "CHERRY_PICK_HEAD",
-  "ORIG_HEAD"
-]);
-var REF_TOP_DIRS = ["heads", "remotes", "tags"];
-var MAX_REF_SUBDIR_DEPTH = 4;
-function sha256Short(input2) {
-  return crypto2.createHash("sha256").update(input2).digest("hex").slice(0, 16);
-}
-async function execGitQuiet(repoRoot, args) {
-  try {
-    const { stdout } = await execFileAsync2("git", ["-C", repoRoot, ...args], {
-      encoding: "utf8",
-      windowsHide: true,
-      timeout: 5e3,
-      maxBuffer: 2 * 1024 * 1024,
-      env: {
-        ...process.env,
-        GIT_TERMINAL_PROMPT: "0",
-        GIT_CONFIG_COUNT: "1",
-        GIT_CONFIG_KEY_0: "core.quotepath",
-        GIT_CONFIG_VALUE_0: "false"
-      }
-    });
-    return { code: 0, stdout: stdout || "" };
-  } catch (err) {
-    return {
-      code: typeof err?.code === "number" ? err.code : 1,
-      stdout: typeof err?.stdout === "string" ? err.stdout : ""
-    };
-  }
-}
-async function resolveGitDirs(repoRoot) {
-  const [gitDirRes, commonDirRes] = await Promise.all([
-    execGitQuiet(repoRoot, ["rev-parse", "--absolute-git-dir"]),
-    execGitQuiet(repoRoot, ["rev-parse", "--git-common-dir"])
-  ]);
-  if (gitDirRes.code !== 0) return void 0;
-  const gitDirRaw = gitDirRes.stdout.trim();
-  if (!gitDirRaw) return void 0;
-  const gitDir = path2.resolve(gitDirRaw);
-  const commonRaw = commonDirRes.code === 0 ? commonDirRes.stdout.trim() : "";
-  const commonDir = commonRaw ? path2.isAbsolute(commonRaw) ? path2.resolve(commonRaw) : path2.resolve(repoRoot, commonRaw) : gitDir;
-  return { gitDir, commonDir };
-}
-async function computeRepoVersion(repoRoot) {
-  const resolved = path2.resolve(repoRoot);
-  const [branchRes, refsRes, statusRes] = await Promise.all([
-    execGitQuiet(resolved, ["rev-parse", "--abbrev-ref", "HEAD"]),
-    execGitQuiet(resolved, ["show-ref", "--head"]),
-    execGitQuiet(resolved, ["status", "--porcelain=v1", "--untracked-files=normal"])
-  ]);
-  if (refsRes.code !== 0 && branchRes.code !== 0 && statusRes.code !== 0) {
-    return void 0;
-  }
-  let headSha = "";
-  for (const line of refsRes.stdout.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    const match = /^([0-9a-f]{40,64})\s+HEAD$/i.exec(trimmed);
-    if (match) {
-      headSha = match[1];
-      break;
-    }
-  }
-  const branch = branchRes.code === 0 ? branchRes.stdout.trim() || "HEAD" : "HEAD";
-  const refsHash = sha256Short(refsRes.stdout);
-  const statusLines = statusRes.stdout.split(/\r?\n/).filter((l) => l.length >= 2);
-  const workingTreeTotal = statusLines.length;
-  const statusHash = sha256Short(statusRes.stdout);
-  const version2 = sha256Short([branch, headSha, refsHash, statusHash].join("\0"));
-  return {
-    repoRoot: resolved,
-    branch,
-    headSha,
-    refsHash,
-    workingTreeTotal,
-    version: version2
-  };
-}
-var RepoWatcher = class {
-  debounceMs;
-  watchers = /* @__PURE__ */ new Map();
-  watchedRepo;
-  onChange;
-  debounceTimer;
-  muteDepth = 0;
-  pendingWhileMuted = false;
-  disposed = true;
-  constructor(options = {}) {
-    this.debounceMs = Math.max(20, options.debounceMs ?? 220);
-  }
-  getWatchedRepo() {
-    return this.watchedRepo;
-  }
-  async watch(repoRoot, onChange) {
-    this.dispose();
-    const resolved = path2.resolve(repoRoot);
-    this.disposed = false;
-    this.watchedRepo = resolved;
-    this.onChange = onChange;
-    const dirs = await resolveGitDirs(resolved);
-    if (!dirs || this.disposed || this.watchedRepo !== resolved) {
-      if (!dirs && this.watchedRepo === resolved) {
-        this.dispose();
-      }
-      return;
-    }
-    this.attachDirWatcher(dirs.gitDir, (filename) => {
-      if (!filename) return true;
-      const base = path2.basename(filename);
-      if (base.endsWith(".lock")) return false;
-      return WATCHED_ROOT_FILES.has(base);
-    });
-    if (dirs.commonDir !== dirs.gitDir) {
-      this.attachDirWatcher(dirs.commonDir, (filename) => {
-        if (!filename) return true;
-        const base = path2.basename(filename);
-        if (base.endsWith(".lock")) return false;
-        return base === "packed-refs" || base === "HEAD";
-      });
-    }
-    const refsRoot = path2.join(dirs.commonDir, "refs");
-    for (const top of REF_TOP_DIRS) {
-      const topDir = path2.join(refsRoot, top);
-      this.watchRefDirTree(topDir, 0);
-    }
-  }
-  mute() {
-    this.muteDepth += 1;
-  }
-  unmute(emitIfPending = true) {
-    if (this.muteDepth === 0) return;
-    this.muteDepth -= 1;
-    if (this.muteDepth === 0) {
-      const shouldEmit = this.pendingWhileMuted || emitIfPending;
-      this.pendingWhileMuted = false;
-      if (shouldEmit && !this.disposed && this.watchedRepo && this.onChange) {
-        this.scheduleEmit();
-      }
-    }
-  }
-  async withMuted(fn, emitAfter = true) {
-    this.mute();
-    try {
-      return await fn();
-    } finally {
-      this.unmute(emitAfter);
-    }
-  }
-  dispose() {
-    this.disposed = true;
-    this.watchedRepo = void 0;
-    this.onChange = void 0;
-    this.pendingWhileMuted = false;
-    if (this.debounceTimer) {
-      clearTimeout(this.debounceTimer);
-      this.debounceTimer = void 0;
-    }
-    for (const watcher of this.watchers.values()) {
-      try {
-        watcher.close();
-      } catch {
-      }
-    }
-    this.watchers.clear();
-  }
-  watchRefDirTree(dirPath, depth) {
-    if (this.disposed || depth > MAX_REF_SUBDIR_DEPTH) return;
-    if (!fs2.existsSync(dirPath)) return;
-    this.attachDirWatcher(dirPath, (filename) => {
-      if (filename && filename.endsWith(".lock")) return false;
-      if (filename && depth < MAX_REF_SUBDIR_DEPTH) {
-        const candidate = path2.join(dirPath, filename);
-        try {
-          if (fs2.existsSync(candidate) && fs2.statSync(candidate).isDirectory()) {
-            this.watchRefDirTree(candidate, depth + 1);
-          }
-        } catch {
-        }
-      }
-      return true;
-    });
-    try {
-      for (const entry of fs2.readdirSync(dirPath, { withFileTypes: true })) {
-        if (entry.isDirectory()) {
-          this.watchRefDirTree(path2.join(dirPath, entry.name), depth + 1);
-        }
-      }
-    } catch {
-    }
-  }
-  attachDirWatcher(dirPath, accept) {
-    const key = process.platform === "win32" ? path2.resolve(dirPath).toLowerCase() : path2.resolve(dirPath);
-    if (this.watchers.has(key) || !fs2.existsSync(dirPath)) return;
-    try {
-      const watcher = fs2.watch(dirPath, { persistent: false }, (_eventType, rawFilename) => {
-        if (this.disposed) return;
-        const filename = rawFilename ? String(rawFilename) : null;
-        if (!accept(filename)) return;
-        if (this.muteDepth > 0) {
-          this.pendingWhileMuted = true;
-          return;
-        }
-        this.scheduleEmit();
-      });
-      watcher.on("error", () => {
-      });
-      this.watchers.set(key, watcher);
-    } catch {
-    }
-  }
-  scheduleEmit() {
-    if (this.disposed || !this.watchedRepo || !this.onChange) return;
-    if (this.debounceTimer) {
-      clearTimeout(this.debounceTimer);
-    }
-    const targetRepo = this.watchedRepo;
-    this.debounceTimer = setTimeout(() => {
-      this.debounceTimer = void 0;
-      if (this.disposed || this.watchedRepo !== targetRepo || !this.onChange) return;
-      this.onChange({ repoRoot: targetRepo, timestamp: Date.now() });
-    }, this.debounceMs);
-    this.debounceTimer.unref?.();
-  }
-};
 
 // src/core/token-store.ts
 import { execFile as execFile3, spawn as spawn2 } from "node:child_process";
@@ -39933,6 +40120,7 @@ var GitWorkbenchEngine = class {
   tokenStore;
   ctx;
   lastWatchedRepoCandidate;
+  pendingWatch;
   lastSavedStateJson;
   constructor(options) {
     configureGitProcessEnv();
@@ -39957,7 +40145,7 @@ var GitWorkbenchEngine = class {
       hasConfiguredToken: () => this.tokenStore.hasConfiguredToken(),
       inspectLocalPath: (inputPath) => this.inspectLocalPath(inputPath),
       detectInProgressGitOp: (repoRoot) => this.detectInProgressGitOp(repoRoot),
-      ensureWatchingRepo: (repoRoot) => this.ensureWatchingRepo(repoRoot),
+      ensureWatchingRepo: (repoRoot, baselineVersion) => this.ensureWatchingRepo(repoRoot, baselineVersion),
       runGit
     };
     if (this.state.githubToken && !fs4.existsSync(this.secretsFile)) {
@@ -40202,25 +40390,46 @@ var GitWorkbenchEngine = class {
   onRepoChange(listener) {
     this.changeListeners.add(listener);
     if (this.lastWatchedRepoCandidate) {
-      this.ensureWatchingRepo(this.lastWatchedRepoCandidate);
+      void this.ensureWatchingRepo(this.lastWatchedRepoCandidate);
     }
     return () => {
       this.changeListeners.delete(listener);
     };
   }
   dispose() {
+    this.pendingWatch = void 0;
     this.repoWatcher.dispose();
     this.changeListeners.clear();
   }
-  ensureWatchingRepo(repoRoot) {
+  ensureWatchingRepo(repoRoot, baselineVersion) {
     const resolved = path3.resolve(repoRoot);
     this.lastWatchedRepoCandidate = resolved;
-    if (this.changeListeners.size === 0) return;
-    if (this.repoWatcher.getWatchedRepo() === resolved) return;
-    void this.repoWatcher.watch(resolved, async () => {
+    if (this.changeListeners.size === 0) {
+      if (baselineVersion) {
+        this.lastEmittedVersionByRepo.set(resolved, baselineVersion);
+      }
+      return Promise.resolve();
+    }
+    if (this.repoWatcher.getAttachedRepo() === resolved) {
+      return Promise.resolve();
+    }
+    if (this.pendingWatch?.repo === resolved) {
+      return this.pendingWatch.promise;
+    }
+    if (baselineVersion) {
+      this.lastEmittedVersionByRepo.set(resolved, baselineVersion);
+    }
+    const checkAndEmit = async (seedOnlyIfUnset = false) => {
+      if (this.repoWatcher.getAttachedRepo() !== resolved || this.changeListeners.size === 0) {
+        return;
+      }
       const snap = await computeRepoVersion(resolved);
       if (!snap) return;
       const prev = this.lastEmittedVersionByRepo.get(resolved);
+      if (seedOnlyIfUnset && prev === void 0) {
+        this.lastEmittedVersionByRepo.set(resolved, snap.version);
+        return;
+      }
       if (prev === snap.version) return;
       this.lastEmittedVersionByRepo.set(resolved, snap.version);
       for (const listener of this.changeListeners) {
@@ -40229,7 +40438,20 @@ var GitWorkbenchEngine = class {
         } catch {
         }
       }
+    };
+    const watchPromise = this.repoWatcher.watch(resolved, () => {
+      void checkAndEmit(false);
+    }).then(() => {
+      if (this.repoWatcher.getAttachedRepo() === resolved) {
+        void checkAndEmit(true);
+      }
+    }).finally(() => {
+      if (this.pendingWatch?.promise === watchPromise) {
+        this.pendingWatch = void 0;
+      }
     });
+    this.pendingWatch = { repo: resolved, promise: watchPromise };
+    return watchPromise;
   }
   async pollRepoState(targetPath) {
     const raw = targetPath && targetPath.trim() || this.state.activePath || process.cwd();
@@ -40249,7 +40471,7 @@ var GitWorkbenchEngine = class {
       return { isGitRepo: false, version: "" };
     }
     this.lastEmittedVersionByRepo.set(repoRoot, snap.version);
-    this.ensureWatchingRepo(repoRoot);
+    await this.ensureWatchingRepo(repoRoot, snap.version);
     return { isGitRepo: true, ...snap };
   }
   getStateSnapshot() {
@@ -40427,7 +40649,7 @@ var GitWorkbenchEngine = class {
     if (args.action === "open_terminal") {
       let stat;
       try {
-        stat = await fsp2.stat(resolvedDir);
+        stat = await fsp3.stat(resolvedDir);
       } catch {
         throw new Error(`\u8DEF\u5F84\u4E0D\u5B58\u5728\u6216\u65E0\u6CD5\u8BBF\u95EE: ${resolvedDir}`);
       }
@@ -40478,7 +40700,7 @@ var GitWorkbenchEngine = class {
     }
     return this.repoWatcher.withMuted(
       () => this.executeMutatingGitAction(args, resolvedDir),
-      true
+      false
     );
   }
   async executeMutatingGitAction(args, resolvedDir) {
@@ -41267,7 +41489,7 @@ N3(
     _meta: RESOURCE_UI_META
   },
   async () => {
-    const html = await fsp3.readFile(APP_HTML_PATH, "utf8");
+    const html = await fsp4.readFile(APP_HTML_PATH, "utf8");
     return {
       contents: [
         {
@@ -41464,10 +41686,17 @@ K3(
   }
 );
 async function main() {
-  const disposeEngine = () => engine.dispose();
-  process.once("SIGINT", disposeEngine);
-  process.once("SIGTERM", disposeEngine);
-  process.stdin.once("end", disposeEngine);
+  let shuttingDown = false;
+  const shutdown = (code) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    engine.dispose();
+    process.exit(code);
+  };
+  process.once("SIGINT", () => shutdown(130));
+  process.once("SIGTERM", () => shutdown(143));
+  process.stdin.once("end", () => shutdown(0));
+  process.once("exit", () => engine.dispose());
   const transport = new StdioServerTransport();
   await server.connect(transport);
 }

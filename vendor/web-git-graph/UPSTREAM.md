@@ -47,3 +47,4 @@ Theme overrides also rely on `:host` and `:host([theme="light"])` with `--wgg-bg
 When syncing from upstream, keep these project-specific changes:
 
 - `web/src/web-component.ts`: sets `--lane-color` and `.is-head` on each `.row`, and renders `<span class="lane-dot" aria-hidden="true"></span>` at the start of `.subject` so each commit description displays a lane-colored dot matching the left swimlane graph.
+- `node/src/backend.ts`: extends `#getRefs`'s `for-each-ref` format with `%(*objectname)` and resolves each ref target as `peeledTarget || objectName` so annotated tags attach to their peeled commit SHA instead of the tag object SHA.

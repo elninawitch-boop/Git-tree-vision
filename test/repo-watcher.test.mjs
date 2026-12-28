@@ -198,4 +198,94 @@ describe("Task 2.2 RepoWatcher & version fingerprint", () => {
       env.cleanup();
     }
   });
+
+  it("detects pure working-tree saves and repeated same-length edits to already-dirty files (W1)", async () => {
+    const env = createTempRepo();
+    const watcher = new RepoWatcher({ debounceMs: 100 });
+    let count = 0;
+    try {
+      const tracked = path.join(env.repo, "tracked.txt");
+      fs.writeFileSync(tracked, "aaaa\n", "utf8");
+      git(env.repo, ["add", "tracked.txt"]);
+      git(env.repo, ["commit", "-m", "add tracked"]);
+
+      const untracked = path.join(env.repo, "notes.txt");
+      fs.writeFileSync(untracked, "u111\n", "utf8");
+
+      const v0 = await computeRepoVersion(env.repo);
+      assert.ok(v0);
+
+      await watcher.watch(env.repo, () => {
+        count += 1;
+      });
+      await sleep(80);
+
+      // First edit to clean tracked file without running any git command
+      fs.writeFileSync(tracked, "bbbb\n", "utf8");
+      const gotFirst = await waitFor(() => count >= 1, 3500);
+      assert.equal(gotFirst, true);
+      const v1 = await computeRepoVersion(env.repo);
+      assert.ok(v1);
+      assert.equal(hasRepoVersionChanged(v0, v1), true);
+
+      // Second edit with the exact same byte length to the already-modified tracked file
+      await sleep(180);
+      const beforeSecond = count;
+      fs.writeFileSync(tracked, "cccc\n", "utf8");
+      const gotSecond = await waitFor(() => count > beforeSecond, 3500);
+      assert.equal(gotSecond, true);
+      const v2 = await computeRepoVersion(env.repo);
+      assert.ok(v2);
+      assert.equal(hasRepoVersionChanged(v1, v2), true);
+
+      // Edit existing untracked file: version must also change
+      fs.writeFileSync(untracked, "u222\n", "utf8");
+      const v3 = await computeRepoVersion(env.repo);
+      assert.ok(v3);
+      assert.equal(hasRepoVersionChanged(v2, v3), true);
+    } finally {
+      watcher.dispose();
+      env.cleanup();
+    }
+  });
+
+  it("resets muteDepth across watch() switches and keeps unmute(false)/withMuted idle-quiet (W4)", async () => {
+    const envA = createTempRepo();
+    const envB = createTempRepo();
+    const watcher = new RepoWatcher({ debounceMs: 90 });
+    let count = 0;
+    try {
+      await watcher.watch(envA.repo, () => {
+        count += 1;
+      });
+      await sleep(60);
+
+      // Idle withMuted() default must not emit
+      await watcher.withMuted(async () => {
+        await sleep(30);
+      });
+      await sleep(220);
+      assert.equal(count, 0);
+
+      // unmute(false) with no pending events must not emit
+      watcher.mute();
+      watcher.unmute(false);
+      await sleep(220);
+      assert.equal(count, 0);
+
+      // mute() followed by switching repo via watch() must NOT leave the new repo permanently muted
+      watcher.mute();
+      await watcher.watch(envB.repo, () => {
+        count += 1;
+      });
+      await sleep(60);
+      git(envB.repo, ["commit", "--allow-empty", "-m", "after-switch-commit"]);
+      const got = await waitFor(() => count >= 1, 3500);
+      assert.equal(got, true);
+    } finally {
+      watcher.dispose();
+      envA.cleanup();
+      envB.cleanup();
+    }
+  });
 });

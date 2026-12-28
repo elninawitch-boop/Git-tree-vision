@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -19,6 +20,65 @@ const WATCHED_ROOT_FILES = new Set([
 
 const REF_TOP_DIRS = ["heads", "remotes", "tags"] as const;
 const MAX_REF_SUBDIR_DEPTH = 4;
+const MAX_WORKTREE_DEPTH = 4;
+const MAX_WORKTREE_WATCHERS = 150;
+const MAX_DIRTY_STAT_FILES = 500;
+const MAX_DIRTY_HASH_FILES = 200;
+const MAX_DIRTY_HASH_FILE_BYTES = 128 * 1024;
+const MAX_DIRTY_HASH_TOTAL_BYTES = 2 * 1024 * 1024;
+
+const IGNORED_WORKTREE_DIRS = new Set([
+  ".git",
+  "node_modules",
+  "dist",
+  "build",
+  "out",
+  "coverage",
+  ".next",
+  ".nuxt",
+  ".svelte-kit",
+  ".turbo",
+  ".cache",
+  ".venv",
+  "venv",
+  "__pycache__",
+  "target",
+  ".gradle",
+  ".idea",
+  ".vs",
+  ".tmp-test",
+  ".tmp-verify",
+  ".tmp-e2e"
+]);
+
+function isIgnoredWorktreeDirName(name: string): boolean {
+  const lower = name.toLowerCase();
+  return IGNORED_WORKTREE_DIRS.has(lower) || lower.startsWith(".tmp-");
+}
+
+function isIgnoredWorktreeFilename(filename: string | null): boolean {
+  if (!filename) return false;
+  const base = path.basename(filename).toLowerCase();
+  if (!base) return true;
+  if (base === ".git" || base === ".ds_store" || base === "thumbs.db" || base === "4913") {
+    return true;
+  }
+  if (
+    base.endsWith(".lock") ||
+    base.endsWith(".tmp") ||
+    base.endsWith(".temp") ||
+    base.endsWith(".swp") ||
+    base.endsWith(".swo") ||
+    base.endsWith(".swx") ||
+    base.endsWith(".bak") ||
+    base.endsWith("~") ||
+    base.startsWith(".#") ||
+    (base.startsWith("#") && base.endsWith("#"))
+  ) {
+    return true;
+  }
+  return false;
+}
 
 export interface RepoVersionSnapshot {
   repoRoot: string;
@@ -47,6 +107,7 @@ async function execGitQuiet(repoRoot: string, args: string[]): Promise<{ code: n
       maxBuffer: 2 * 1024 * 1024,
       env: {
         ...process.env,
+        GIT_OPTIONAL_LOCKS: "0",
         GIT_TERMINAL_PROMPT: "0",
         GIT_CONFIG_COUNT: "1",
         GIT_CONFIG_KEY_0: "core.quotepath",
@@ -72,12 +133,58 @@ export function hasRepoVersionChanged(
 }
 
 /**
+ * Fast-path synchronous `.git` directory / `gitdir:` file resolver to avoid spawning
+ * `git rev-parse` subprocesses on normal repos and linked worktrees.
+ */
+export function resolveGitDirsSync(
+  repoRoot: string
+): { gitDir: string; commonDir: string } | undefined {
+  const resolvedRoot = path.resolve(repoRoot);
+  const dotGit = path.join(resolvedRoot, ".git");
+  try {
+    const stat = fs.lstatSync(dotGit);
+    if (stat.isDirectory()) {
+      return { gitDir: dotGit, commonDir: dotGit };
+    }
+    if (stat.isFile()) {
+      const content = fs.readFileSync(dotGit, "utf8");
+      const match = /^gitdir:\s*(.+)$/im.exec(content);
+      if (!match) return undefined;
+      const rawGitDir = match[1].trim();
+      const gitDir = path.isAbsolute(rawGitDir)
+        ? path.resolve(rawGitDir)
+        : path.resolve(resolvedRoot, rawGitDir);
+      let commonDir = gitDir;
+      const commonDirFile = path.join(gitDir, "commondir");
+      try {
+        if (fs.existsSync(commonDirFile)) {
+          const rawCommon = fs.readFileSync(commonDirFile, "utf8").trim();
+          if (rawCommon) {
+            commonDir = path.isAbsolute(rawCommon)
+              ? path.resolve(rawCommon)
+              : path.resolve(gitDir, rawCommon);
+          }
+        }
+      } catch {
+        commonDir = gitDir;
+      }
+      return { gitDir, commonDir };
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+/**
  * Resolve both `--absolute-git-dir` and `--git-common-dir` so normal repos,
  * linked worktrees (where `.git` is a file), and submodules all work reliably.
  */
 export async function resolveGitDirs(
   repoRoot: string
 ): Promise<{ gitDir: string; commonDir: string } | undefined> {
+  const fast = resolveGitDirsSync(repoRoot);
+  if (fast) return fast;
   const [gitDirRes, commonDirRes] = await Promise.all([
     execGitQuiet(repoRoot, ["rev-parse", "--absolute-git-dir"]),
     execGitQuiet(repoRoot, ["rev-parse", "--git-common-dir"])
@@ -103,7 +210,7 @@ export async function computeRepoVersion(repoRoot: string): Promise<RepoVersionS
   const [branchRes, refsRes, statusRes] = await Promise.all([
     execGitQuiet(resolved, ["rev-parse", "--abbrev-ref", "HEAD"]),
     execGitQuiet(resolved, ["show-ref", "--head"]),
-    execGitQuiet(resolved, ["status", "--porcelain=v1", "--untracked-files=normal"])
+    execGitQuiet(resolved, ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"])
   ]);
   if (refsRes.code !== 0 && branchRes.code !== 0 && statusRes.code !== 0) {
     return undefined;
@@ -122,9 +229,63 @@ export async function computeRepoVersion(repoRoot: string): Promise<RepoVersionS
 
   const branch = branchRes.code === 0 ? branchRes.stdout.trim() || "HEAD" : "HEAD";
   const refsHash = sha256Short(refsRes.stdout);
-  const statusLines = statusRes.stdout.split(/\r?\n/).filter((l) => l.length >= 2);
-  const workingTreeTotal = statusLines.length;
-  const statusHash = sha256Short(statusRes.stdout);
+
+  const tokens = statusRes.stdout.split("\0");
+  const dirtyPaths: string[] = [];
+  const seenDirty = new Set<string>();
+  let workingTreeTotal = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    const entry = tokens[i];
+    if (!entry || entry.length < 4) continue;
+    const x = entry[0];
+    const y = entry[1];
+    const relPath = entry.slice(3);
+    workingTreeTotal += 1;
+    if (relPath && !seenDirty.has(relPath) && dirtyPaths.length < MAX_DIRTY_STAT_FILES) {
+      seenDirty.add(relPath);
+      dirtyPaths.push(relPath);
+    }
+    if ((x === "R" || y === "R" || x === "C" || y === "C") && i + 1 < tokens.length) {
+      i += 1;
+    }
+  }
+
+  const dirtyEntries: string[] = [];
+  let hashedFiles = 0;
+  let hashedBytes = 0;
+  for (const relPath of dirtyPaths) {
+    const fullPath = path.join(resolved, relPath);
+    try {
+      const st = await fsp.lstat(fullPath);
+      if (st.isFile()) {
+        let stamp = `${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+        if (
+          st.size <= MAX_DIRTY_HASH_FILE_BYTES &&
+          hashedFiles < MAX_DIRTY_HASH_FILES &&
+          hashedBytes + st.size <= MAX_DIRTY_HASH_TOTAL_BYTES
+        ) {
+          try {
+            const buf = await fsp.readFile(fullPath);
+            hashedFiles += 1;
+            hashedBytes += buf.length;
+            const contentHash = crypto.createHash("sha256").update(buf).digest("hex").slice(0, 12);
+            stamp += `:${contentHash}`;
+          } catch {
+            // keep stat-based stamp if file disappears mid-read
+          }
+        }
+        dirtyEntries.push(`${relPath}\tfile:${stamp}`);
+      } else if (st.isSymbolicLink()) {
+        dirtyEntries.push(`${relPath}\tlink:${st.size}:${st.mtimeMs}`);
+      } else {
+        dirtyEntries.push(`${relPath}\tother:${st.size}:${st.mtimeMs}`);
+      }
+    } catch {
+      dirtyEntries.push(`${relPath}\tmissing`);
+    }
+  }
+
+  const statusHash = sha256Short(statusRes.stdout + "\0" + dirtyEntries.join("\n"));
   const version = sha256Short([branch, headSha, refsHash, statusHash].join("\0"));
 
   return {
@@ -138,40 +299,49 @@ export async function computeRepoVersion(repoRoot: string): Promise<RepoVersionS
 }
 
 /**
- * Non-recursive, debounced `.git` watcher with self-write muting.
+ * Non-recursive, debounced `.git` + bounded working-tree watcher with self-write muting.
  *
- * Explicitly avoids watching `.git/objects/` so large fetches or GC runs never
- * produce event storms. Watches gitdir root + `refs/{heads,remotes,tags}` (including
- * nested ref subdirectories for slashed branch names).
+ * Explicitly avoids watching `.git/objects/` and heavy generated directories (`node_modules`,
+ * `dist`, `build`, etc.) so large fetches, GC runs, or builds never produce event storms.
  */
 export class RepoWatcher {
   private readonly debounceMs: number;
   private readonly watchers = new Map<string, fs.FSWatcher>();
   private watchedRepo?: string;
+  private attachedRepo?: string;
   private onChange?: (ev: RepoWatchEvent) => void;
   private debounceTimer?: ReturnType<typeof setTimeout>;
   private muteDepth = 0;
   private pendingWhileMuted = false;
+  private watchEpoch = 0;
   private disposed = true;
 
   constructor(options: { debounceMs?: number } = {}) {
     this.debounceMs = Math.max(20, options.debounceMs ?? 220);
   }
 
+  getAttachedRepo(): string | undefined {
+    return this.attachedRepo;
+  }
+
   getWatchedRepo(): string | undefined {
-    return this.watchedRepo;
+    return this.attachedRepo;
   }
 
   async watch(repoRoot: string, onChange: (ev: RepoWatchEvent) => void): Promise<void> {
     this.dispose();
+    const myEpoch = this.watchEpoch;
     const resolved = path.resolve(repoRoot);
     this.disposed = false;
     this.watchedRepo = resolved;
     this.onChange = onChange;
 
-    const dirs = await resolveGitDirs(resolved);
-    if (!dirs || this.disposed || this.watchedRepo !== resolved) {
-      if (!dirs && this.watchedRepo === resolved) {
+    let dirs = resolveGitDirsSync(resolved);
+    if (!dirs) {
+      dirs = await resolveGitDirs(resolved);
+    }
+    if (!dirs || this.disposed || this.watchEpoch !== myEpoch || this.watchedRepo !== resolved) {
+      if (!dirs && this.watchEpoch === myEpoch) {
         this.dispose();
       }
       return;
@@ -201,17 +371,22 @@ export class RepoWatcher {
       const topDir = path.join(refsRoot, top);
       this.watchRefDirTree(topDir, 0);
     }
+
+    // 4. Watch working tree (bounded depth & count, skipping .git / node_modules / build outputs).
+    this.watchWorktreeDirTree(resolved, 0, { count: 0 });
+
+    this.attachedRepo = resolved;
   }
 
   mute(): void {
     this.muteDepth += 1;
   }
 
-  unmute(emitIfPending = true): void {
+  unmute(forceEmit = false): void {
     if (this.muteDepth === 0) return;
     this.muteDepth -= 1;
     if (this.muteDepth === 0) {
-      const shouldEmit = this.pendingWhileMuted || emitIfPending;
+      const shouldEmit = this.pendingWhileMuted || forceEmit;
       this.pendingWhileMuted = false;
       if (shouldEmit && !this.disposed && this.watchedRepo && this.onChange) {
         this.scheduleEmit();
@@ -219,19 +394,25 @@ export class RepoWatcher {
     }
   }
 
-  async withMuted<T>(fn: () => Promise<T>, emitAfter = true): Promise<T> {
+  async withMuted<T>(fn: () => Promise<T>, forceEmitAfter = false): Promise<T> {
+    const epoch = this.watchEpoch;
     this.mute();
     try {
       return await fn();
     } finally {
-      this.unmute(emitAfter);
+      if (this.watchEpoch === epoch) {
+        this.unmute(forceEmitAfter);
+      }
     }
   }
 
   dispose(): void {
+    this.watchEpoch += 1;
     this.disposed = true;
     this.watchedRepo = undefined;
+    this.attachedRepo = undefined;
     this.onChange = undefined;
+    this.muteDepth = 0;
     this.pendingWhileMuted = false;
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
@@ -245,6 +426,40 @@ export class RepoWatcher {
       }
     }
     this.watchers.clear();
+  }
+
+  private watchWorktreeDirTree(dirPath: string, depth: number, counter: { count: number }): void {
+    if (this.disposed || depth > MAX_WORKTREE_DEPTH || counter.count >= MAX_WORKTREE_WATCHERS) return;
+    if (!fs.existsSync(dirPath)) return;
+    const added = this.attachDirWatcher(dirPath, (filename) => {
+      if (isIgnoredWorktreeFilename(filename)) return false;
+      if (filename && isIgnoredWorktreeDirName(filename)) return false;
+      if (filename && depth < MAX_WORKTREE_DEPTH && counter.count < MAX_WORKTREE_WATCHERS) {
+        const candidate = path.join(dirPath, filename);
+        try {
+          const st = fs.lstatSync(candidate);
+          if (st.isDirectory() && !isIgnoredWorktreeDirName(path.basename(candidate))) {
+            this.watchWorktreeDirTree(candidate, depth + 1, counter);
+          }
+        } catch {
+          // ignore transient filesystem race
+        }
+      }
+      return true;
+    });
+    if (added) {
+      counter.count += 1;
+    }
+    try {
+      for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+        if (counter.count >= MAX_WORKTREE_WATCHERS) break;
+        if (!entry.isDirectory()) continue;
+        if (isIgnoredWorktreeDirName(entry.name)) continue;
+        this.watchWorktreeDirTree(path.join(dirPath, entry.name), depth + 1, counter);
+      }
+    } catch {
+      // ignore permission/race errors
+    }
   }
 
   private watchRefDirTree(dirPath: string, depth: number): void {
@@ -275,9 +490,9 @@ export class RepoWatcher {
     }
   }
 
-  private attachDirWatcher(dirPath: string, accept: (filename: string | null) => boolean): void {
+  private attachDirWatcher(dirPath: string, accept: (filename: string | null) => boolean): boolean {
     const key = process.platform === "win32" ? path.resolve(dirPath).toLowerCase() : path.resolve(dirPath);
-    if (this.watchers.has(key) || !fs.existsSync(dirPath)) return;
+    if (this.watchers.has(key) || !fs.existsSync(dirPath)) return false;
     try {
       const watcher = fs.watch(dirPath, { persistent: false }, (_eventType, rawFilename) => {
         if (this.disposed) return;
@@ -290,11 +505,17 @@ export class RepoWatcher {
         this.scheduleEmit();
       });
       watcher.on("error", () => {
-        // Swallow transient watcher errors (e.g. directory removed during branch pruning).
+        this.watchers.delete(key);
+        try {
+          watcher.close();
+        } catch {
+          // ignore close errors
+        }
       });
       this.watchers.set(key, watcher);
+      return true;
     } catch {
-      // ignore unwatcheable directory
+      return false;
     }
   }
 

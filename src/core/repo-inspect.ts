@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { extractGitHubSlug } from "./github-client";
+import { computeRepoVersion } from "./repo-watcher";
 import type {
   DirectoryEntry,
   DirectoryListing,
@@ -37,8 +38,8 @@ export function tagsRefParse(stdout: string): Array<{ name: string; sha: string 
     .filter(Boolean)
     .slice(0, 60)
     .map((line) => {
-      const [name, sha] = line.split("\t");
-      return { name: name || "", sha: sha || "" };
+      const [name, sha, peeledSha] = line.split("\t");
+      return { name: name || "", sha: peeledSha || sha || "" };
     })
     .filter((t) => t.name);
 }
@@ -102,7 +103,7 @@ export async function inspectLocalPathData(
   state.recentPaths = pushRecentPathOrRemote(state.recentPaths, repoRoot);
   ctx.saveState();
 
-  const [symHead, headRev, headsRes, remotesRefRes, tagsRes, remoteVRes, statusRes, stashRes] = await Promise.all([
+  const [symHead, headRev, headsRes, remotesRefRes, tagsRes, remoteVRes, statusRes, stashRes, versionSnap] = await Promise.all([
     ctx.runGit(repoRoot, ["symbolic-ref", "--quiet", "--short", "HEAD"], { allowFailure: true }),
     ctx.runGit(repoRoot, ["rev-parse", "--verify", "HEAD"], { allowFailure: true }),
     ctx.runGit(
@@ -122,12 +123,13 @@ export async function inspectLocalPathData(
     ),
     ctx.runGit(
       repoRoot,
-      ["for-each-ref", "--sort=-creatordate", "--format=%(refname:short)%09%(objectname:short)", "refs/tags"],
+      ["for-each-ref", "--sort=-creatordate", "--format=%(refname:short)%09%(objectname:short)%09%(*objectname:short)", "refs/tags"],
       { allowFailure: true }
     ),
     ctx.runGit(repoRoot, ["remote", "-v"], { allowFailure: true }),
-    ctx.runGit(repoRoot, ["status", "--porcelain=v1", "-uall"], { allowFailure: true }),
-    ctx.runGit(repoRoot, ["stash", "list"], { allowFailure: true })
+    ctx.runGit(repoRoot, ["--no-optional-locks", "status", "--porcelain=v1", "-uall"], { allowFailure: true }),
+    ctx.runGit(repoRoot, ["stash", "list"], { allowFailure: true }),
+    computeRepoVersion(repoRoot)
   ]);
 
   const headSha = headRev.code === 0 ? headRev.stdout.trim() : undefined;
@@ -162,8 +164,8 @@ export async function inspectLocalPathData(
     .map((l) => l.trim())
     .filter(Boolean)
     .map((line) => {
-      const [name, sha] = line.split("\t");
-      return { name: name || "", sha: sha || "" };
+      const [name, sha, peeledSha] = line.split("\t");
+      return { name: name || "", sha: peeledSha || sha || "" };
     })
     .filter((b) => b.name && !b.name.endsWith("/HEAD") && b.name.includes("/"));
 
@@ -202,7 +204,7 @@ export async function inspectLocalPathData(
   }
   const stashCount = stashRes.stdout.split("\n").map((s) => s.trim()).filter(Boolean).length;
 
-  ctx.ensureWatchingRepo(repoRoot);
+  await ctx.ensureWatchingRepo(repoRoot, versionSnap?.version);
 
   return {
     requestedPath: targetRaw,
@@ -224,7 +226,8 @@ export async function inspectLocalPathData(
       untracked,
       total: staged + modified + untracked,
       stashCount
-    }
+    },
+    ...(versionSnap ? { repoVersion: versionSnap.version } : {})
   };
 }
 
@@ -463,7 +466,7 @@ export async function buildWorkingTreeStatus(
   }
   const statusRes = await ctx.runGit(
     inspection.resolvedPath,
-    ["status", "--porcelain=v1", "-z", "-uall"],
+    ["--no-optional-locks", "status", "--porcelain=v1", "-z", "-uall"],
     { allowFailure: true }
   );
   const tokens = statusRes.stdout.split("\0");

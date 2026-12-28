@@ -285,10 +285,17 @@ registerAppTool(
 );
 
 async function main() {
-  const disposeEngine = () => engine.dispose();
-  process.once("SIGINT", disposeEngine);
-  process.once("SIGTERM", disposeEngine);
-  process.stdin.once("end", disposeEngine);
+  let shuttingDown = false;
+  const shutdown = (code: number) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    engine.dispose();
+    process.exit(code);
+  };
+  process.once("SIGINT", () => shutdown(130));
+  process.once("SIGTERM", () => shutdown(143));
+  process.stdin.once("end", () => shutdown(0));
+  process.once("exit", () => engine.dispose());
   const transport = new StdioServerTransport();
   await server.connect(transport);
 }

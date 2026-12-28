@@ -148,6 +148,7 @@ export interface RepoInspection {
   tags?: Array<{ name: string; sha: string }>;
   remotes?: Array<{ name: string; url: string; githubSlug?: string }>;
   workingTree?: { staged: number; modified: number; untracked: number; total: number; stashCount: number };
+  repoVersion?: string;
   childGitRepos?: Array<{ name: string; path: string }>;
   error?: string;
 }
@@ -287,6 +288,6 @@ export interface EngineContext {
   hasConfiguredToken: () => boolean;
   inspectLocalPath: (inputPath?: string) => Promise<RepoInspection>;
   detectInProgressGitOp: (repoRoot: string) => Promise<InProgressGitOp>;
-  ensureWatchingRepo: (repoRoot: string) => void;
+  ensureWatchingRepo: (repoRoot: string, baselineVersion?: string) => Promise<void>;
   runGit: RunGitFn;
 }

@@ -378,4 +378,213 @@ describe("Task 2.1 hardened standalone HTTP server", () => {
       env.cleanup();
     }
   });
+
+  it("emits SSE frames on repeated pure working-tree saves (W1)", async () => {
+    const env = createTempRepo();
+    const tracked = path.join(env.repo, "work.txt");
+    fs.writeFileSync(tracked, "1111\n", "utf8");
+    execFileSync("git", ["-C", env.repo, "add", "work.txt"], { encoding: "utf8" });
+    execFileSync("git", ["-C", env.repo, "commit", "-m", "add work.txt"], { encoding: "utf8" });
+
+    const handle = await startHttpWorkbenchServer({
+      port: 0,
+      dataDir: env.dataDir,
+      appHtmlPath,
+      initialPath: env.repo
+    });
+    let sseReq;
+    try {
+      const stateRes = await sendRequest({
+        port: handle.port,
+        method: "POST",
+        reqPath: "/api/rpc",
+        headers: {
+          Origin: handle.origin,
+          "Content-Type": "application/json",
+          "X-GTV-Token": handle.token
+        },
+        body: JSON.stringify({ command: "app_get_state", args: {} })
+      });
+      assert.equal(stateRes.status, 200);
+
+      const versions = [];
+      const parseFrames = (raw) => {
+        const out = [];
+        for (const chunk of raw.split("\n\n")) {
+          const m = /data:\s*(\{.+\})/.exec(chunk);
+          if (m) {
+            try {
+              out.push(JSON.parse(m[1]));
+            } catch {
+              // ignore incomplete
+            }
+          }
+        }
+        return out;
+      };
+
+      await new Promise((resolve, reject) => {
+        let stage = 0;
+        let buf = "";
+        const timer = setTimeout(() => {
+          reject(new Error(`Timed out waiting for W1 SSE frames (got ${versions.length}): ${buf}`));
+        }, 8000);
+        sseReq = http.request(
+          {
+            host: "127.0.0.1",
+            port: handle.port,
+            method: "GET",
+            path: "/api/events",
+            headers: {
+              Host: `127.0.0.1:${handle.port}`,
+              Origin: handle.origin,
+              Accept: "text/event-stream",
+              "X-GTV-Token": handle.token
+            }
+          },
+          (res) => {
+            assert.equal(res.statusCode, 200);
+            res.on("data", (chunk) => {
+              buf += chunk.toString("utf8");
+              const frames = parseFrames(buf);
+              for (let i = versions.length; i < frames.length; i++) {
+                versions.push(frames[i].version);
+              }
+              if (stage === 1 && versions.length >= 1) {
+                stage = 2;
+                setTimeout(() => {
+                  fs.writeFileSync(tracked, "3333\n", "utf8");
+                }, 120);
+              } else if (stage === 2 && versions.length >= 2) {
+                clearTimeout(timer);
+                resolve();
+              }
+            });
+            setTimeout(() => {
+              stage = 1;
+              fs.writeFileSync(tracked, "2222\n", "utf8");
+            }, 120);
+          }
+        );
+        sseReq.on("error", (err) => {
+          if (err && (err.code === "ECONNRESET" || err.message === "socket hang up")) return;
+          clearTimeout(timer);
+          reject(err);
+        });
+        sseReq.end();
+      });
+
+      assert.equal(versions.length >= 2, true);
+      assert.notEqual(versions[0], versions[1]);
+    } finally {
+      if (sseReq) sseReq.destroy();
+      await handle.close();
+      env.cleanup();
+    }
+  });
+
+  it("does not miss an immediate external commit right after switching repos (W2)", async () => {
+    const envA = createTempRepo();
+    const envB = createTempRepo();
+    const handle = await startHttpWorkbenchServer({
+      port: 0,
+      dataDir: envA.dataDir,
+      appHtmlPath,
+      initialPath: envA.repo
+    });
+    let sseReq;
+    try {
+      const initRes = await sendRequest({
+        port: handle.port,
+        method: "POST",
+        reqPath: "/api/rpc",
+        headers: {
+          Origin: handle.origin,
+          "Content-Type": "application/json",
+          "X-GTV-Token": handle.token
+        },
+        body: JSON.stringify({ command: "app_get_state", args: {} })
+      });
+      assert.equal(initRes.status, 200);
+
+      let resolveFrame;
+      let rejectFrame;
+      const framePromise = new Promise((resolve, reject) => {
+        resolveFrame = resolve;
+        rejectFrame = reject;
+      });
+      const timer = setTimeout(() => {
+        rejectFrame(new Error("Timed out waiting for immediate post-switch SSE frame"));
+      }, 6000);
+
+      let readyResolve;
+      const ready = new Promise((r) => {
+        readyResolve = r;
+      });
+
+      sseReq = http.request(
+        {
+          host: "127.0.0.1",
+          port: handle.port,
+          method: "GET",
+          path: "/api/events",
+          headers: {
+            Host: `127.0.0.1:${handle.port}`,
+            Origin: handle.origin,
+            Accept: "text/event-stream",
+            "X-GTV-Token": handle.token
+          }
+        },
+        (res) => {
+          assert.equal(res.statusCode, 200);
+          let buf = "";
+          res.on("data", (chunk) => {
+            buf += chunk.toString("utf8");
+            const m = /event:\s*repo-changed\ndata:\s*(\{.+\})/.exec(buf);
+            if (m) {
+              clearTimeout(timer);
+              resolveFrame(JSON.parse(m[1]));
+            }
+          });
+          setTimeout(readyResolve, 80);
+        }
+      );
+      sseReq.on("error", (err) => {
+        if (err && (err.code === "ECONNRESET" || err.message === "socket hang up")) return;
+        clearTimeout(timer);
+        rejectFrame(err);
+      });
+      sseReq.end();
+      await ready;
+
+      // Switch to repoB and immediately commit with 0ms delay
+      const switchRes = await sendRequest({
+        port: handle.port,
+        method: "POST",
+        reqPath: "/api/rpc",
+        headers: {
+          Origin: handle.origin,
+          "Content-Type": "application/json",
+          "X-GTV-Token": handle.token
+        },
+        body: JSON.stringify({ command: "app_select_local_repo", args: { path: envB.repo } })
+      });
+      assert.equal(switchRes.status, 200);
+
+      execFileSync("git", ["-C", envB.repo, "commit", "--allow-empty", "-m", "post-switch-immediate"], {
+        encoding: "utf8"
+      });
+      const expectedSha = execFileSync("git", ["-C", envB.repo, "rev-parse", "HEAD"], {
+        encoding: "utf8"
+      }).trim();
+
+      const payload = await framePromise;
+      assert.equal(payload.headSha, expectedSha);
+    } finally {
+      if (sseReq) sseReq.destroy();
+      await handle.close();
+      envA.cleanup();
+      envB.cleanup();
+    }
+  });
 });
