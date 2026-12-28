@@ -267,4 +267,115 @@ describe("Task 2.1 hardened standalone HTTP server", () => {
       help: true
     });
   });
+
+  it("protects GET /api/events SSE endpoint and pushes repo-changed frames on external commit", async () => {
+    const env = createTempRepo();
+    const handle = await startHttpWorkbenchServer({
+      port: 0,
+      dataDir: env.dataDir,
+      appHtmlPath,
+      initialPath: env.repo
+    });
+    try {
+      // Security checks
+      const noToken = await sendRequest({ port: handle.port, method: "GET", reqPath: "/api/events" });
+      assert.equal(noToken.status, 401);
+      assert.equal(hasAnyCorsHeader(noToken.headers), false);
+
+      const badHost = await sendRequest({
+        port: handle.port,
+        method: "GET",
+        reqPath: "/api/events",
+        headers: { Host: `evil.com:${handle.port}`, "X-GTV-Token": handle.token }
+      });
+      assert.equal(badHost.status, 403);
+
+      const badOrigin = await sendRequest({
+        port: handle.port,
+        method: "GET",
+        reqPath: "/api/events",
+        headers: { Origin: "https://evil.com", "X-GTV-Token": handle.token }
+      });
+      assert.equal(badOrigin.status, 403);
+
+      const postEvents = await sendRequest({
+        port: handle.port,
+        method: "POST",
+        reqPath: "/api/events",
+        headers: { "X-GTV-Token": handle.token }
+      });
+      assert.equal(postEvents.status, 405);
+
+      // Start watching repo via app_get_state
+      const stateRes = await sendRequest({
+        port: handle.port,
+        method: "POST",
+        reqPath: "/api/rpc",
+        headers: {
+          Origin: handle.origin,
+          "Content-Type": "application/json",
+          "X-GTV-Token": handle.token
+        },
+        body: JSON.stringify({ command: "app_get_state", args: {} })
+      });
+      assert.equal(stateRes.status, 200);
+
+      // Open authenticated SSE stream and trigger external commit
+      const receivedEvent = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          req.destroy();
+          reject(new Error("Timed out waiting for SSE repo-changed event"));
+        }, 5000);
+        const req = http.request(
+          {
+            host: "127.0.0.1",
+            port: handle.port,
+            method: "GET",
+            path: "/api/events",
+            headers: {
+              Host: `127.0.0.1:${handle.port}`,
+              Origin: handle.origin,
+              Accept: "text/event-stream",
+              "X-GTV-Token": handle.token
+            }
+          },
+          (res) => {
+            assert.equal(res.statusCode, 200);
+            assert.match(String(res.headers["content-type"]), /text\/event-stream/i);
+            assert.equal(hasAnyCorsHeader(res.headers), false);
+            let buf = "";
+            res.on("data", (chunk) => {
+              buf += chunk.toString("utf8");
+              if (buf.includes("event: repo-changed")) {
+                clearTimeout(timer);
+                req.destroy();
+                resolve(buf);
+              }
+            });
+            setTimeout(() => {
+              execFileSync("git", ["-C", env.repo, "commit", "--allow-empty", "-m", "sse-trigger"], {
+                encoding: "utf8"
+              });
+            }, 150);
+          }
+        );
+        req.on("error", (err) => {
+          if (bufIncludesErrorIgnore(err)) return;
+          clearTimeout(timer);
+          reject(err);
+        });
+        req.end();
+
+        function bufIncludesErrorIgnore(err) {
+          return err && (err.code === "ECONNRESET" || err.message === "socket hang up");
+        }
+      });
+
+      assert.match(String(receivedEvent), /event:\s*repo-changed/);
+      assert.match(String(receivedEvent), /"version":/);
+    } finally {
+      await handle.close();
+      env.cleanup();
+    }
+  });
 });

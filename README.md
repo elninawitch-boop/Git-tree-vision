@@ -92,7 +92,7 @@ Security controls enforced unconditionally on the local HTTP server (`src/server
 - Per-launch random token passed via the URL `#fragment` (stripped from the address bar on connect) and verified via `X-GTV-Token` with `crypto.timingSafeEqual` (`401`).
 - No `Access-Control-Allow-*` headers emitted on any response; strict CSP with `frame-ancestors 'none'`.
 
-Differences vs MCP App mode: host-only actions ("Attach commit to chat", "Ask AI", "Open file in editor") are hidden in standalone browser mode. Once the Antigravity plugin has started at least once, `npm run web` automatically discovers and shares the same plugin data directory (`state.json`, protected by `state.json.lock`); pass `--data_dir=<dir>` or set `GTV_DATA_DIR` to override it.
+Differences vs MCP App mode: host-only actions ("Attach commit to chat", "Ask AI", "Open file in editor") are hidden in standalone browser mode. Once the Antigravity plugin has started at least once, `npm run web` automatically discovers and shares the same plugin data directory (`state.json`, protected by `state.json.lock`); pass `--data_dir=<dir>` or set `GTV_DATA_DIR` to override it. External Git changes auto-refresh in both modes (authenticated SSE `GET /api/events` in standalone HTTP mode; lightweight `app_poll_state` polling in MCP App mode).
 
 ## Local development
 
@@ -104,9 +104,10 @@ npx tsc --noEmit
 npm test
 npm run build
 npm run verify
+npm run e2e
 ```
 
-`npm test` runs the Node 22 automated test suite (`scripts/run-tests.mjs`). `npm run build` outputs self-contained `dist/app.html` (Vite singlefile) and `dist/server.mjs` (esbuild, Node 22 ESM). `npm run verify` runs `scripts/verify-mcp.mjs` against a temporary Git repository over stdio.
+`npm test` runs the Node 22 automated test suite (`scripts/run-tests.mjs`). `npm run build` outputs self-contained `dist/app.html` (Vite singlefile), `dist/server.mjs`, and `dist/cli.mjs` (esbuild, Node 22 ESM). `npm run verify` runs `scripts/verify-mcp.mjs` against a temporary Git repository over stdio. `npm run e2e` runs the headless Chromium smoke suite (`e2e/smoke.mjs`) against the standalone HTTP server.
 
 ## Credits
 

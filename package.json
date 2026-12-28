@@ -21,6 +21,7 @@
     "build:server": "node build-server.mjs",
     "web": "node dist/cli.mjs",
     "test": "node scripts/run-tests.mjs",
+    "e2e": "node e2e/smoke.mjs",
     "verify": "node scripts/verify-mcp.mjs"
   },
   "dependencies": {

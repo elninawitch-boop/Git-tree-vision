@@ -47,8 +47,19 @@ describe("P1-1 HTML attribute & content escaping", () => {
 describe("Core & UI host decoupling", () => {
   const decoupledFiles = [
     "src/core/git-actions.ts",
+    "src/core/types.ts",
+    "src/core/token-store.ts",
+    "src/core/github-client.ts",
+    "src/core/repo-inspect.ts",
+    "src/core/canvas-data.ts",
+    "src/core/repo-watcher.ts",
     "src/ui/app.ts",
+    "src/ui/graph-providers.ts",
+    "src/ui/branch-picker-ui.ts",
+    "src/ui/modals.ts",
     "src/ui/canvas.ts",
+    "src/ui/canvas-preview.ts",
+    "src/ui/canvas-render.ts",
     "src/ui/canvas-layout.ts",
     "src/ui/render-helpers.ts",
     "src/ui/transport-helpers.ts",
@@ -442,7 +453,7 @@ describe("Compact searchable branch picker", () => {
 
   it("reuses spring-btn physics and project easing curve with escaped labels and hidden guard", () => {
     const styles = fs.readFileSync(path.join(rootDir, "src/ui/styles.css"), "utf8");
-    const appSrc = fs.readFileSync(path.join(rootDir, "src/ui/app.ts"), "utf8");
+    const pickerUiSrc = fs.readFileSync(path.join(rootDir, "src/ui/branch-picker-ui.ts"), "utf8");
     const htmlSrc = fs.readFileSync(path.join(rootDir, "app.html"), "utf8");
 
     assert.match(htmlSrc, /id="branch-picker-popover"[^>]*hidden/);
@@ -450,9 +461,9 @@ describe("Compact searchable branch picker", () => {
     assert.match(styles, /@keyframes wb-branch-picker-pop/);
     assert.match(styles, /animation:\s*wb-branch-picker-pop 200ms cubic-bezier\(0\.22,\s*1,\s*0\.36,\s*1\)/);
     assert.match(styles, /\.wb-branch-picker-trigger\[aria-expanded="true"\]\s+\.wb-branch-caret/);
-    assert.match(appSrc, /class="wb-bp-item spring-btn \$\{active \? "is-active" : ""\}"/);
-    assert.match(appSrc, /escapeHtml\(item\.name\)/);
-    assert.match(appSrc, /runLocalGitAction\("checkout", \{ target: item\.name, createTracking: true \}\)/);
-    assert.match(appSrc, /runLocalGitAction\("checkout", \{ target: item\.name \}\)/);
+    assert.match(pickerUiSrc, /class="wb-bp-item spring-btn \$\{active \? "is-active" : ""\}"/);
+    assert.match(pickerUiSrc, /escapeHtml\(item\.name\)/);
+    assert.match(pickerUiSrc, /runLocalGitAction\("checkout", \{ target: item\.name, createTracking: true \}\)/);
+    assert.match(pickerUiSrc, /runLocalGitAction\("checkout", \{ target: item\.name \}\)/);
   });
 });

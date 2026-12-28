@@ -61,6 +61,15 @@ try {
   const bundle = openRes.structuredContent;
   console.log("Opened repo:", bundle.local.repoName, "branch:", bundle.local.currentBranch);
 
+  const pollRes = await client.callTool({
+    name: "app_poll_state",
+    arguments: { path: testRepoDir }
+  });
+  if (!pollRes.structuredContent?.isGitRepo || !pollRes.structuredContent?.version) {
+    throw new Error("Expected app_poll_state to return isGitRepo: true with non-empty version");
+  }
+  console.log("Polled repo version:", pollRes.structuredContent.version);
+
   const histRes = await client.callTool({
     name: "app_local_graph_op",
     arguments: { op: "history", repositoryId: bundle.local.repoId }

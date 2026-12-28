@@ -15,6 +15,15 @@ export interface HostContextSnapshot {
   fontsCss?: string;
 }
 
+export interface RepoChangeEvent {
+  repoRoot?: string;
+  branch?: string;
+  headSha?: string;
+  refsHash?: string;
+  workingTreeTotal?: number;
+  version?: string;
+}
+
 export interface TransportConnectCallbacks {
   onHydrate: (bundle: any) => void;
   onContextChange: (ctx: HostContextSnapshot) => void;
@@ -39,6 +48,7 @@ export interface Transport {
   updateModelContext(text: string): Promise<void>;
   openHostFile(fileUri: string): Promise<void>;
   openExternalTerminal(cwd: string): Promise<{ message?: string }>;
+  subscribeRepoEvents?(onEvent: (ev: RepoChangeEvent) => void): () => void;
 }
 
 function injectCustomFontsCss(cssText?: string): void {
@@ -319,6 +329,75 @@ export class HttpStandaloneTransport implements Transport {
 
   openExternalTerminal(cwd: string): Promise<{ message?: string }> {
     return this.invoke("app_git_action", { path: cwd, action: "open_terminal" });
+  }
+
+  subscribeRepoEvents(onEvent: (ev: RepoChangeEvent) => void): () => void {
+    let closed = false;
+    let controller: AbortController | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let backoffMs = 1500;
+
+    const connectLoop = async () => {
+      while (!closed) {
+        controller = new AbortController();
+        try {
+          const headers: Record<string, string> = { Accept: "text/event-stream" };
+          if (this.token) headers["X-GTV-Token"] = this.token;
+          const res = await fetch("/api/events", {
+            method: "GET",
+            headers,
+            signal: controller.signal
+          });
+          if (!res.ok || !res.body) {
+            throw new Error(`SSE HTTP ${res.status}`);
+          }
+          backoffMs = 1500;
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = "";
+          while (!closed) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const frames = buffer.split(/\r?\n\r?\n/);
+            buffer = frames.pop() ?? "";
+            for (const frame of frames) {
+              const dataLines = frame
+                .split(/\r?\n/)
+                .filter((line) => line.startsWith("data:"))
+                .map((line) => line.slice(5).trim());
+              if (dataLines.length === 0) continue;
+              try {
+                const parsed = JSON.parse(dataLines.join("\n")) as RepoChangeEvent;
+                onEvent(parsed);
+              } catch {
+                // ignore malformed SSE frame
+              }
+            }
+          }
+        } catch {
+          // reconnect with backoff unless closed
+        }
+        if (closed) break;
+        await new Promise<void>((resolve) => {
+          retryTimer = setTimeout(() => {
+            retryTimer = null;
+            resolve();
+          }, backoffMs);
+        });
+        backoffMs = Math.min(5000, backoffMs + 1000);
+      }
+    };
+
+    void connectLoop();
+    return () => {
+      closed = true;
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      controller?.abort();
+    };
   }
 }
 

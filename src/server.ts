@@ -156,6 +156,26 @@ registerAppTool(
 
 registerAppTool(
   server,
+  "app_poll_state",
+  {
+    title: "Poll Repository State",
+    description: "Lightweight repository version check for auto-refresh polling.",
+    inputSchema: {
+      path: z.string().optional()
+    },
+    _meta: APP_ONLY_META
+  },
+  async (args) => {
+    const data = await engine.pollRepoState(args.path);
+    return {
+      content: [{ type: "text", text: "ok" }],
+      structuredContent: data as Record<string, unknown>
+    };
+  }
+);
+
+registerAppTool(
+  server,
   "app_browse_dirs",
   {
     title: "Browse Local Directories",
@@ -265,6 +285,10 @@ registerAppTool(
 );
 
 async function main() {
+  const disposeEngine = () => engine.dispose();
+  process.once("SIGINT", disposeEngine);
+  process.once("SIGTERM", disposeEngine);
+  process.stdin.once("end", disposeEngine);
   const transport = new StdioServerTransport();
   await server.connect(transport);
 }

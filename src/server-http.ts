@@ -153,6 +153,7 @@ function validateRpcArgs(
   switch (command) {
     case "open_git_graph":
     case "app_get_state":
+    case "app_poll_state":
     case "app_browse_dirs":
       return { ok: true, args };
     case "app_select_local_repo": {
@@ -205,12 +206,35 @@ export async function startHttpWorkbenchServer(
 ): Promise<HttpWorkbenchServerHandle> {
   configureGitProcessEnv();
   const resolvedDataDir = options.dataDir ? path.resolve(options.dataDir) : parseDataDir();
+  const ownsEngine = !options.engine;
   const engine = options.engine ?? new GitWorkbenchEngine(resolvedDataDir);
   const token = options.token || crypto.randomBytes(32).toString("hex");
   const appHtmlPath =
     options.appHtmlPath || process.env.GIT_GRAPH_APP_HTML || path.join(__dirname, "app.html");
   const initialPath = options.initialPath ? path.resolve(options.initialPath) : undefined;
   let boundPort = 0;
+
+  const sseClients = new Set<http.ServerResponse>();
+  const unsubscribeRepoChange = engine.onRepoChange((snap) => {
+    const frame = `event: repo-changed\ndata: ${JSON.stringify(snap)}\n\n`;
+    for (const client of sseClients) {
+      try {
+        client.write(frame);
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  });
+  const keepAliveTimer = setInterval(() => {
+    for (const client of sseClients) {
+      try {
+        client.write(": ping\n\n");
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  }, 25_000);
+  keepAliveTimer.unref?.();
 
   const server = http.createServer(async (req, res) => {
     if (!isAllowedHost(req.headers.host, boundPort)) {
@@ -243,6 +267,36 @@ export async function startHttpWorkbenchServer(
           error: `Failed to load app.html: ${err instanceof Error ? err.message : String(err)}`
         });
       }
+      return;
+    }
+
+    if (pathname === "/api/events") {
+      if (req.method !== "GET") {
+        sendJson(res, 405, { ok: false, error: "Method not allowed" }, { Allow: "GET" });
+        return;
+      }
+      if (!isAllowedOrigin(req.headers.origin, boundPort)) {
+        sendJson(res, 403, { ok: false, error: "Forbidden origin" });
+        return;
+      }
+      const rawToken = req.headers["x-gtv-token"];
+      const providedToken = Array.isArray(rawToken) ? rawToken[0] : rawToken;
+      if (!isValidToken(providedToken, token)) {
+        sendJson(res, 401, { ok: false, error: "Unauthorized" });
+        return;
+      }
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-store",
+        Connection: "keep-alive",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer"
+      });
+      res.write(": connected\n\n");
+      sseClients.add(res);
+      req.on("close", () => {
+        sseClients.delete(res);
+      });
       return;
     }
 
@@ -325,6 +379,18 @@ export async function startHttpWorkbenchServer(
   const url = `${origin}/?transport=http#token=${token}`;
   const close = () =>
     new Promise<void>((resolve, reject) => {
+      unsubscribeRepoChange();
+      clearInterval(keepAliveTimer);
+      for (const client of sseClients) {
+        try {
+          client.end();
+        } catch {
+          // ignore close error
+        }
+      }
+      sseClients.clear();
+      if (ownsEngine) engine.dispose();
+      server.closeAllConnections?.();
       server.close((err) => (err ? reject(err) : resolve()));
     });
 

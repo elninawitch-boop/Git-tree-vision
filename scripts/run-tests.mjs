@@ -137,6 +137,17 @@ try {
     logLevel: "warning"
   });
 
+  await esbuild.build({
+    absWorkingDir: rootDir,
+    entryPoints: [path.join(rootDir, "src", "core", "repo-watcher.ts")],
+    bundle: true,
+    platform: "node",
+    target: "node22",
+    format: "esm",
+    outfile: path.join(tmpDir, "repo-watcher.mjs"),
+    logLevel: "warning"
+  });
+
   const result = spawnSync(
     process.execPath,
     [
@@ -144,7 +155,8 @@ try {
       "test/git-actions.test.mjs",
       "test/security-ui.test.mjs",
       "test/server-schemas.test.mjs",
-      "test/http-server.test.mjs"
+      "test/http-server.test.mjs",
+      "test/repo-watcher.test.mjs"
     ],
     {
       cwd: rootDir,
