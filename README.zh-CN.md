@@ -6,7 +6,7 @@
 [![Node.js 22+](https://img.shields.io/badge/Node.js-22%2B-339933.svg)](https://nodejs.org/)
 [![MCP App](https://img.shields.io/badge/MCP-App-000000.svg)](https://modelcontextprotocol.io/)
 
-面向 Google Antigravity 的交互式 Git 分支泳道树、拖拽式 Merge/Rebase 预演画布、Commit/Push 弹窗与 GitHub Diff 浏览器（MCP App）。
+面向 Google Antigravity 的交互式 Git 分支泳道树、拖拽式 Merge/Rebase 预演画布、Commit/Push 弹窗、实时自动刷新与 GitHub Diff 浏览器（MCP App），同时支持 `npm run web` 独立本地网页版启动。
 
 ![交互画布拖拽 Merge 与 Rebase 预演演示](./assets/demo-canvas.gif)
 
@@ -25,8 +25,10 @@
 
 ![可视化 Commit 与 Push 流程演示](./assets/demo-commit-push.gif)
 
-- **历史列表、双主题与远程 GitHub**
-  - `<web-git-graph>` 泳道提交表支持分支筛选、提交详情、右键菜单（检出、新建/删除分支、Rich Diff、附加提交上下文给对话）。
+- **历史列表、分支选择器、自动刷新与远程 GitHub**
+  - `<web-git-graph>` 泳道提交表内置泳道色圆点（`.lane-dot`）与附注标签剥离（Annotated Tag 直指目标 Commit），支持分支筛选、提交详情、右键菜单（检出、新建/删除分支、Rich Diff、附加提交上下文给对话）。
+  - 本地分支超过 6 个时自动切换为紧凑可搜索分支选择器，支持 `↑`/`↓`/`Enter`/`Esc` 键盘导航、最近分支记录、斜杠分支末段高亮，并合并远程分支检索。
+  - 双模式实时自动刷新：`src/core/repo-watcher.ts` 对 `.git` 与受限范围的工作区文件变更做防抖监听，并混入脏文件元数据与内容短哈希，在独立网页版通过鉴权 SSE（`GET /api/events`）实时推送，在宿主模式下通过轻量 `app_poll_state` 轮询同步。
   - 纯黑（`#000000`）与纯白（`#ffffff`）双主题一键切换，自带欠阻尼弹簧按压动效与低频触感反馈（`力反馈` / `静音`）。
   - 远程 GitHub 视图整合泳道分支树、分页提交卡片流与带行号 Hunk Diff（单提交或 `Base...Head` 对比）。
 
@@ -37,14 +39,17 @@
 核心引擎与宿主平台完全解耦，不依赖任何 MCP 或 IDE API：
 
 ```text
-src/core/git-actions.ts   平台无关的 GitWorkbenchEngine（输入 JSON，输出 JSON）
-src/server.ts             超薄 Antigravity MCP 适配层（注册 7 个工具）
-src/ui/transport.ts       前端 Transport 抽象层（MCP App / VS Code Webview / HTTP RPC）
-src/ui/app.ts             工作台壳、分支控制、Commit / Push / 目录浏览弹窗
-src/ui/canvas.ts          交互画布、四向靠边自动滚屏、动画预演弹窗
+src/core/git-actions.ts     平台无关的 GitWorkbenchEngine（输入 JSON，输出 JSON）与 EngineContext 接缝
+src/core/*                  核心拆分模块（repo-inspect、repo-watcher、canvas-data、token-store、github-client、types）
+src/server.ts               超薄 Antigravity MCP 适配层（注册 8 个工具，含 app_poll_state）
+src/server-http.ts          加固本机 HTTP 工作台服务端与鉴权 SSE（/api/rpc、/api/events）
+src/cli.ts                  独立网页版 CLI 入口（`npm run web` -> dist/cli.mjs）
+src/ui/transport.ts         前端 Transport 抽象层（MCP App / VS Code Webview / HTTP RPC）
+src/ui/app.ts 与 ui/*       工作台壳、弹窗、分支选择器、图谱数据适配与 Shadow DOM 契约守卫（tactile.ts）
+src/ui/canvas*.ts           交互画布、泳道布局、四向靠边自动滚屏、SVG 动画预演弹窗
 ```
 
-`src/ui/app.ts` 与 `src/ui/canvas.ts` 仅通过 `transport.invoke(...)` 通信，不直接导入 `@modelcontextprotocol/ext-apps`。`dist/cli.mjs`（`npm run web` / `node dist/cli.mjs`）已内置基于 `HttpStandaloneTransport` 的独立本地 HTTP 服务；`VsCodeWebviewTransport` 为预留适配器（本仓库暂未包含 VS Code 扩展宿主）。
+`src/core/*` 与 `src/ui/*` 仅通过 `transport.invoke(...)` 通信，完全不导入 `@modelcontextprotocol/` 或 `zod`（由 `test/security-ui.test.mjs` 守卫）。`dist/cli.mjs`（`npm run web` / `node dist/cli.mjs`）已内置基于 `HttpStandaloneTransport` 的独立本地 HTTP 服务；`VsCodeWebviewTransport` 为预留适配器（本仓库暂未包含 VS Code 扩展宿主）。
 
 ## 限制与已知边界
 

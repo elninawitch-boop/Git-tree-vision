@@ -6,7 +6,7 @@
 [![Node.js 22+](https://img.shields.io/badge/Node.js-22%2B-339933.svg)](https://nodejs.org/)
 [![MCP App](https://img.shields.io/badge/MCP-App-000000.svg)](https://modelcontextprotocol.io/)
 
-Interactive Git branch graph, drag-and-drop Merge/Rebase preview canvas, Commit/Push modal, and GitHub commit/diff viewer packaged as a Google Antigravity MCP App.
+Interactive Git branch graph, drag-and-drop Merge/Rebase preview canvas, Commit/Push modal, live auto-refresh, and GitHub commit/diff viewer — packaged as a Google Antigravity MCP App with a standalone local web mode (`npm run web`).
 
 ![Interactive Git canvas drag-and-drop Merge and Rebase preview](./assets/demo-canvas.gif)
 
@@ -25,8 +25,10 @@ Interactive Git branch graph, drag-and-drop Merge/Rebase preview canvas, Commit/
 
 ![Visual Commit and Push modal workflow](./assets/demo-commit-push.gif)
 
-- **History graph, themes, and remote GitHub views**
-  - `<web-git-graph>` commit swimlane table with branch filter, commit details drawer, and context menus for checkout, branch creation/deletion, Rich Diff, and attaching commit context to chat.
+- **History graph, branch picker, auto-refresh, and remote GitHub views**
+  - `<web-git-graph>` commit swimlane table with lane-colored description dots (`.lane-dot`), peeled annotated tags, branch filter, commit details drawer, and context menus for checkout, branch creation/deletion, Rich Diff, and attaching commit context to chat.
+  - Compact searchable branch picker automatically replaces wide pill strips when a repository has more than 6 local branches, supporting `↑`/`↓`/`Enter`/`Esc` keyboard navigation, recent branch history, slashed-branch leaf highlighting, and remote branch filtering.
+  - Live auto-refresh across both modes: a debounced `.git` and bounded working-tree watcher (`src/core/repo-watcher.ts`) hashes dirty-file metadata and content changes to push authenticated SSE events (`GET /api/events`) in standalone mode, or serves lightweight `app_poll_state` polling in MCP mode.
   - Switch between pure black (`#000000`) and pure white (`#ffffff`) themes, with optional under-damped spring press feedback and click sound (`力反馈` / `静音`).
   - Remote GitHub tab combines a swimlane graph, paginated commit feed, and line-numbered Hunk Diff viewer (`Base...Head` or single commit).
 
@@ -37,14 +39,17 @@ Interactive Git branch graph, drag-and-drop Merge/Rebase preview canvas, Commit/
 The core engine has zero dependency on MCP or IDE APIs:
 
 ```text
-src/core/git-actions.ts   Platform-agnostic GitWorkbenchEngine (JSON in, JSON out)
-src/server.ts             Thin Antigravity MCP adapter (7 registered tools)
-src/ui/transport.ts       Host Transport interface (MCP App, VS Code Webview, HTTP RPC)
-src/ui/app.ts             Workbench shell, branch controls, Commit/Push/Browse modals
-src/ui/canvas.ts          Interactive DAG canvas, edge auto-scroll, preview modals
+src/core/git-actions.ts     Platform-agnostic GitWorkbenchEngine (JSON in, JSON out) + EngineContext seam
+src/core/*                  Focused core modules (repo-inspect, repo-watcher, canvas-data, token-store, github-client, types)
+src/server.ts               Thin Antigravity MCP adapter (8 registered tools, incl. app_poll_state)
+src/server-http.ts          Hardened localhost HTTP workbench server & authenticated SSE (/api/rpc, /api/events)
+src/cli.ts                  Standalone CLI launcher (`npm run web` -> dist/cli.mjs)
+src/ui/transport.ts         Host Transport interface (MCP App, VS Code Webview, HTTP RPC)
+src/ui/app.ts & ui/*        Workbench shell, modals, branch-picker, graph-providers, tactile Shadow DOM contract
+src/ui/canvas*.ts           Interactive DAG canvas, lane layout, edge auto-scroll, SVG preview modals
 ```
 
-`src/ui/app.ts` and `src/ui/canvas.ts` call `transport.invoke(...)` instead of importing `@modelcontextprotocol/ext-apps` directly. `dist/cli.mjs` (`npm run web` / `node dist/cli.mjs`) now provides the standalone local HTTP server via `HttpStandaloneTransport`; `VsCodeWebviewTransport` is a prepared adapter without a VS Code extension host in this repository yet.
+Core and UI modules (`src/core/*` and `src/ui/*`) call `transport.invoke(...)` and stay strictly decoupled from MCP/Zod (enforced by `test/security-ui.test.mjs`). `dist/cli.mjs` (`npm run web` / `node dist/cli.mjs`) runs the standalone local HTTP server via `HttpStandaloneTransport`; `VsCodeWebviewTransport` is a prepared adapter without a VS Code extension host in this repository yet.
 
 ## Limits
 
