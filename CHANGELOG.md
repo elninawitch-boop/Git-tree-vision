@@ -2,6 +2,37 @@
 
 All notable changes to **Git Tree Vision** are documented in this file.
 
+## [1.1.0] - 2026-12-28
+
+Standalone localhost web workbench, live repository auto-refresh, searchable compact branch picker, modularized core/UI architecture, headless Chrome E2E smoke suite, and vendored Shadow DOM contract checks.
+
+### Added
+
+- **Standalone localhost HTTP workbench & CLI** (`src/server-http.ts`, `src/cli.ts`, `dist/cli.mjs`, `npm run web`): runs Git Tree Vision in any browser outside Antigravity with strict `Host`/`Origin` checks, per-session token auth passed via `X-GTV-Token` header (stripped from URL fragment on load), CSP/security headers, and zero CORS exposure.
+- **Shared `dataDir` discovery**: OS-standard `data-dir.json` locator so the Antigravity plugin (`dist/server.mjs`) and standalone web CLI (`dist/cli.mjs`) share `state.json` (recent repositories/remotes and undo history) seamlessly; Windows browser launch now uses `powershell.exe` + `Start-Process` to preserve `?transport=http#token=...`.
+- **Live auto-refresh (Watcher / SSE / polling)**:
+  - `src/core/repo-watcher.ts`: non-recursive debounced `.git` watcher (normal repos and linked worktrees) plus bounded working-tree watching (skipping `.git`, `node_modules`, build outputs, and editor temp files), with `GIT_OPTIONAL_LOCKS=0` and dirty-file metadata + short SHA-256 content fingerprinting so repeated saves trigger refreshes.
+  - Authenticated `GET /api/events` SSE endpoint for the standalone HTTP shell and lightweight `app_poll_state` MCP tool for host-embedded fallback polling.
+- **Searchable compact branch picker** (`src/ui/branch-picker.ts`, `src/ui/branch-picker-ui.ts`): automatically switches to a compact searchable dropdown bar when a repository has more than 6 local branches, supporting `↑`/`↓`/`Enter`/`Esc` keyboard navigation, recent branch history, spring/200ms easing motion, and slashed branch leaf highlighting.
+- **Zero-dependency headless Chrome E2E smoke suite** (`e2e/cdp-driver.mjs`, `e2e/smoke.mjs`, `npm run e2e`): verifies load + token stripping, branch checkout, canvas drag-and-drop preview modal with animated SVG, commit modal, theme toggle round-trip, and live SSE auto-refresh on external commits; wired as a `workflow_dispatch` job in `.github/workflows/ci.yml`.
+- **Shadow DOM selector contract checks & null-safe fallbacks** (`src/ui/tactile.ts`, `test/security-ui.test.mjs`): exported single-source-of-truth selector/modifier/theme constants verified against vendored `web-git-graph` and `vendor/web-git-graph/UPSTREAM.md`, plus safe fallbacks for `null` elements, missing `animate()`, non-`Element` event targets, and repeated instrumentation.
+
+### Changed
+
+- **Modularized core and UI**: split `src/core/git-actions.ts` into `types.ts` (with explicit `EngineContext` seam), `token-store.ts`, `github-client.ts`, `repo-inspect.ts`, and `canvas-data.ts`; split `src/ui/app.ts` into `graph-providers.ts`, `branch-picker-ui.ts`, and `modals.ts`; split `src/ui/canvas.ts` into `canvas-preview.ts` and `canvas-render.ts`. All decoupled modules are enforced by `test/security-ui.test.mjs` (zero `@modelcontextprotocol/` or `zod` imports).
+- **MCP server tools**: now exposes 8 tools (adds `app_poll_state`).
+
+### Fixed
+
+- **Annotated tag peeling**: extended `for-each-ref` in `vendor/web-git-graph/node/src/backend.ts` (`#getRefs`), `src/core/canvas-data.ts`, and `src/core/repo-inspect.ts` to include `%(*objectname)` so annotated tags (such as `v1.0.0`) attach to their peeled commit SHA across Git Graph, canvas, and inspection responses. Documented the vendor customization in `vendor/web-git-graph/UPSTREAM.md`.
+- **Watcher switch race & mute lifecycle**: added synchronous `.git` / `gitdir:` fast-path resolution, tracked `attachedRepo` separately, awaited watcher attachment + baseline version alignment during `inspectLocalPath`, reset `muteDepth` with a `watchEpoch` guard in `RepoWatcher.dispose()`, and aligned `unmute(forceEmit = false)` / `withMuted(fn, forceEmitAfter = false)` defaults so idle actions do not emit spurious refreshes.
+- **Frontend self-echo & duplicate refresh**: removed duplicate `loadLocalCanvasData()` in `refreshLocalFromChange()`, synced `lastKnownRepoVersion` from `renderLocalState()`, included `repoVersion` in `buildLocalSig`, and added in-flight request coalescing with trailing throttle scheduling.
+- **POSIX MCP server shutdown**: `src/server.ts` now calls `process.exit(code)` after `engine.dispose()` on `SIGINT` (130), `SIGTERM` (143), and `stdin end` (0), with an idempotent `exit` fallback.
+
+### Distribution Note
+
+Prebuilt `dist/app.html`, `dist/server.mjs`, and `dist/cli.mjs` are committed with pure LF line endings for direct Antigravity plugin installation (`docs/install.md`) and standalone `npm run web` usage, verified reproducible on CI via `git diff --exit-code -- dist`.
+
 ## [1.0.0] - 2026-12-28
 
 Initial security-hardened and test-verified release of Git Tree Vision for Google Antigravity MCP Apps.

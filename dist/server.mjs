@@ -41470,7 +41470,7 @@ if (explicitDataDir) {
 var engine = new GitWorkbenchEngine(resolvedDataDir);
 var server = new McpServer({
   name: "git-graph",
-  version: "1.0.0"
+  version: "1.1.0"
 });
 var RESOURCE_UI_META = {
   ui: {
