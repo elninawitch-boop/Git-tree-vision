@@ -81,11 +81,12 @@ src/ui/canvas.ts          交互画布、四向靠边自动滚屏、动画预演
 ```bash
 npm install
 npx tsc --noEmit
+npm test
 npm run build
 npm run verify
 ```
 
-`npm run build` 生成单文件 `dist/app.html`（Vite singlefile）与 `dist/server.mjs`（esbuild，Node 22 ESM）；`npm run verify` 会通过 stdio 启动服务端并在临时 Git 仓库上跑完整校验。
+`npm test` 运行 Node 22 自动化测试套件（`scripts/run-tests.mjs`）；`npm run build` 生成单文件 `dist/app.html`（Vite singlefile）与 `dist/server.mjs`（esbuild，Node 22 ESM）；`npm run verify` 会通过 stdio 启动服务端并在临时 Git 仓库上跑完整校验。
 
 ## 致谢
 

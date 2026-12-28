@@ -81,11 +81,12 @@ Requires **Node.js 22+** and **Git**:
 ```bash
 npm install
 npx tsc --noEmit
+npm test
 npm run build
 npm run verify
 ```
 
-`npm run build` outputs self-contained `dist/app.html` (Vite singlefile) and `dist/server.mjs` (esbuild, Node 22 ESM). `npm run verify` runs `scripts/verify-mcp.mjs` against a temporary Git repository over stdio.
+`npm test` runs the Node 22 automated test suite (`scripts/run-tests.mjs`). `npm run build` outputs self-contained `dist/app.html` (Vite singlefile) and `dist/server.mjs` (esbuild, Node 22 ESM). `npm run verify` runs `scripts/verify-mcp.mjs` against a temporary Git repository over stdio.
 
 ## Credits
 
