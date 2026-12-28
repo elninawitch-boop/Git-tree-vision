@@ -17,6 +17,17 @@ import {
   extractStandaloneTokenFromHash,
   resolveSafeHttpRpcEndpoint
 } from "../.tmp-test/transport-helpers.mjs";
+import {
+  WGG_REF_MODIFIER_CLASSES,
+  WGG_REQUIRED_SHADOW_SELECTORS,
+  WGG_TACTILE_INTERACTIVE_SELECTOR,
+  WGG_THEME_VARIABLES,
+  animateSpringPress,
+  animateSpringRelease,
+  instrumentWebGitGraphShadow,
+  setHapticEnabled,
+  triggerStageRecoil
+} from "../.tmp-test/tactile.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
@@ -63,7 +74,8 @@ describe("Core & UI host decoupling", () => {
     "src/ui/canvas-layout.ts",
     "src/ui/render-helpers.ts",
     "src/ui/transport-helpers.ts",
-    "src/ui/branch-picker.ts"
+    "src/ui/branch-picker.ts",
+    "src/ui/tactile.ts"
   ];
 
   for (const relPath of decoupledFiles) {
@@ -465,5 +477,135 @@ describe("Compact searchable branch picker", () => {
     assert.match(pickerUiSrc, /escapeHtml\(item\.name\)/);
     assert.match(pickerUiSrc, /runLocalGitAction\("checkout", \{ target: item\.name, createTracking: true \}\)/);
     assert.match(pickerUiSrc, /runLocalGitAction\("checkout", \{ target: item\.name \}\)/);
+  });
+});
+
+describe("Task 2.5 tactile.ts selector contract & null-safe fallbacks", () => {
+  it("matches every required Shadow DOM selector, modifier class, and theme variable in vendored web-component.ts and UPSTREAM.md", () => {
+    const componentSrc = fs.readFileSync(
+      path.join(rootDir, "vendor/web-git-graph/web/src/web-component.ts"),
+      "utf8"
+    );
+    const upstreamDoc = fs.readFileSync(
+      path.join(rootDir, "vendor/web-git-graph/UPSTREAM.md"),
+      "utf8"
+    );
+
+    const uniqueClasses = new Set();
+    for (const sel of WGG_REQUIRED_SHADOW_SELECTORS) {
+      assert.equal(
+        upstreamDoc.includes(`\`${sel}\``),
+        true,
+        `UPSTREAM.md is missing documented selector ${sel}`
+      );
+      for (const m of sel.matchAll(/\.([a-zA-Z0-9_-]+)/g)) {
+        uniqueClasses.add(m[1]);
+      }
+    }
+    for (const mod of WGG_REF_MODIFIER_CLASSES) {
+      assert.equal(
+        upstreamDoc.includes(`\`.${mod}\``),
+        true,
+        `UPSTREAM.md is missing documented modifier .${mod}`
+      );
+      uniqueClasses.add(mod);
+    }
+
+    for (const cls of uniqueClasses) {
+      const re = new RegExp(`\\.${cls}(?![a-zA-Z0-9_-])`);
+      assert.equal(
+        re.test(componentSrc),
+        true,
+        `vendored web-component.ts is missing class selector .${cls}`
+      );
+    }
+
+    for (const cssVar of WGG_THEME_VARIABLES) {
+      assert.equal(
+        componentSrc.includes(cssVar),
+        true,
+        `vendored web-component.ts is missing theme variable ${cssVar}`
+      );
+      assert.equal(
+        upstreamDoc.includes(`\`${cssVar}\``),
+        true,
+        `UPSTREAM.md is missing theme variable ${cssVar}`
+      );
+    }
+
+    assert.equal(WGG_TACTILE_INTERACTIVE_SELECTOR, ".ref, .ref-select, .icon-button, .menu-item, .action");
+    assert.match(componentSrc, /container(?:-name)?\s*:\s*wgg\b/);
+    assert.match(componentSrc, /:host\(\[theme="light"\]\)/);
+  });
+
+  it("handles null elements, missing animate(), non-Element event targets, and repeated instrumentation safely", () => {
+    setHapticEnabled(false);
+    try {
+      assert.doesNotThrow(() => instrumentWebGitGraphShadow(null));
+      assert.doesNotThrow(() => instrumentWebGitGraphShadow(undefined));
+      assert.doesNotThrow(() => instrumentWebGitGraphShadow({ shadowRoot: null }));
+      assert.doesNotThrow(() => triggerStageRecoil(null));
+      assert.doesNotThrow(() => triggerStageRecoil(undefined));
+      assert.doesNotThrow(() => animateSpringPress(null));
+      assert.doesNotThrow(() => animateSpringRelease(null, true));
+
+      // Missing el.animate(): falls back cleanly to toggling is-pressed class.
+      const classes = new Set();
+      const fakeEl = {
+        hasAttribute: () => false,
+        classList: {
+          add: (c) => classes.add(c),
+          remove: (c) => classes.delete(c),
+          contains: (c) => classes.has(c)
+        }
+      };
+      assert.doesNotThrow(() => animateSpringPress(fakeEl, false));
+      assert.equal(classes.has("is-pressed"), true);
+      assert.doesNotThrow(() => animateSpringRelease(fakeEl, false, false));
+      assert.equal(classes.has("is-pressed"), false);
+
+      // Mock shadowRoot: injects style once and survives non-Element targets.
+      const listeners = new Map();
+      const children = [];
+      let styleNode = null;
+      const mockShadow = {
+        children,
+        querySelector: (sel) => (sel === "#ag-tactile-shadow-style" ? styleNode : null),
+        appendChild: (node) => {
+          if (node.id === "ag-tactile-shadow-style") styleNode = node;
+          children.push(node);
+        },
+        addEventListener: (type, fn) => {
+          const list = listeners.get(type) ?? [];
+          list.push(fn);
+          listeners.set(type, list);
+        }
+      };
+
+      const prevDocument = globalThis.document;
+      globalThis.document = {
+        createElement: (tag) => ({ tagName: tag.toUpperCase(), id: "", textContent: "" })
+      };
+      try {
+        instrumentWebGitGraphShadow({ shadowRoot: mockShadow }, () => {
+          throw new Error("should not be called for non-Element target");
+        });
+        // Second call must be a no-op (single injected style).
+        instrumentWebGitGraphShadow({ shadowRoot: mockShadow }, () => {});
+        assert.equal(children.length, 1);
+
+        // Dispatch events with non-Element targets (no closest()).
+        for (const fn of listeners.get("pointerdown") ?? []) {
+          assert.doesNotThrow(() => fn({ button: 0, target: {} }));
+        }
+        for (const fn of listeners.get("click") ?? []) {
+          assert.doesNotThrow(() => fn({ target: null, stopPropagation: () => {} }));
+        }
+      } finally {
+        globalThis.document = prevDocument;
+      }
+    } finally {
+      setHapticEnabled(true);
+    }
   });
 });

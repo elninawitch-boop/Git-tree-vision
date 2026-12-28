@@ -173,7 +173,39 @@ function cancelSpringAnim(el: HTMLElement): void {
   }
 }
 
+export const WGG_REQUIRED_SHADOW_SELECTORS = [
+  ".toolbar",
+  ".ref",
+  ".ref-select",
+  ".icon-button",
+  ".menu-item",
+  ".action",
+  ".branch-control",
+  ".tools",
+  ".header > .col-date",
+  ".header > .col-author",
+  ".row > .date",
+  ".row > .author"
+] as const;
+
+export const WGG_REF_MODIFIER_CLASSES = ["stash", "remote", "tag"] as const;
+
+export const WGG_THEME_VARIABLES = [
+  "--wgg-bg",
+  "--wgg-panel",
+  "--wgg-panel-raised",
+  "--wgg-ink",
+  "--wgg-muted",
+  "--wgg-faint",
+  "--wgg-line",
+  "--wgg-hover",
+  "--wgg-selected"
+] as const;
+
+export const WGG_TACTILE_INTERACTIVE_SELECTOR = ".ref, .ref-select, .icon-button, .menu-item, .action";
+
 function spawnRipple(el: HTMLElement, clientX: number, clientY: number): void {
+  if (typeof document === "undefined" || typeof el.getBoundingClientRect !== "function") return;
   const rect = el.getBoundingClientRect();
   if (rect.width === 0 || rect.height === 0) return;
   const ripple = document.createElement("span");
@@ -187,49 +219,62 @@ function spawnRipple(el: HTMLElement, clientX: number, clientY: number): void {
   setTimeout(() => ripple.remove(), 580);
 }
 
-export function animateSpringPress(el: HTMLElement, strong = false, clientX?: number, clientY?: number): void {
-  if (el.hasAttribute("disabled")) return;
+export function animateSpringPress(
+  el: HTMLElement | null | undefined,
+  strong = false,
+  clientX?: number,
+  clientY?: number
+): void {
+  if (!el || el.hasAttribute("disabled")) return;
   cancelSpringAnim(el);
   el.classList.add("is-pressed");
-  const targetScale = strong ? 0.88 : 0.92;
-  const anim = el.animate(
-    [
-      { transform: "scale(1) translateY(0px)" },
-      { transform: `scale(${targetScale}) translateY(1px)` }
-    ],
-    {
-      duration: 115,
-      easing: "cubic-bezier(0.22, 1, 0.36, 1)",
-      fill: "forwards"
-    }
-  );
-  activeSpringAnims.set(el, anim);
+  if (typeof el.animate === "function") {
+    const targetScale = strong ? 0.88 : 0.92;
+    const anim = el.animate(
+      [
+        { transform: "scale(1) translateY(0px)" },
+        { transform: `scale(${targetScale}) translateY(1px)` }
+      ],
+      {
+        duration: 115,
+        easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+        fill: "forwards"
+      }
+    );
+    activeSpringAnims.set(el, anim);
+  }
   if (clientX !== undefined && clientY !== undefined) {
     spawnRipple(el, clientX, clientY);
   }
   triggerForceFeedback("press");
 }
 
-export function animateSpringRelease(el: HTMLElement, strong = false, withReleaseSound = true): void {
-  if (!el.classList.contains("is-pressed") && !strong) return;
+export function animateSpringRelease(
+  el: HTMLElement | null | undefined,
+  strong = false,
+  withReleaseSound = true
+): void {
+  if (!el || (!el.classList.contains("is-pressed") && !strong)) return;
   el.classList.remove("is-pressed");
   cancelSpringAnim(el);
-  const anim = el.animate(strong ? SPRING_FRAMES_STRONG : SPRING_FRAMES_NORMAL, {
-    duration: 620,
-    easing: "linear",
-    fill: "forwards"
-  });
-  activeSpringAnims.set(el, anim);
-  anim.onfinish = () => {
-    if (activeSpringAnims.get(el) === anim) {
-      activeSpringAnims.delete(el);
-      try {
-        anim.cancel();
-      } catch {
-        // ignore
+  if (typeof el.animate === "function") {
+    const anim = el.animate(strong ? SPRING_FRAMES_STRONG : SPRING_FRAMES_NORMAL, {
+      duration: 620,
+      easing: "linear",
+      fill: "forwards"
+    });
+    activeSpringAnims.set(el, anim);
+    anim.onfinish = () => {
+      if (activeSpringAnims.get(el) === anim) {
+        activeSpringAnims.delete(el);
+        try {
+          anim.cancel();
+        } catch {
+          // ignore
+        }
       }
-    }
-  };
+    };
+  }
   if (withReleaseSound) {
     triggerForceFeedback("release");
   }
@@ -238,9 +283,9 @@ export function animateSpringRelease(el: HTMLElement, strong = false, withReleas
 /**
  * Kinetic detent settle on the main stage when switching branches or repos
  */
-export function triggerStageRecoil(stageEl: HTMLElement | null): void {
+export function triggerStageRecoil(stageEl: HTMLElement | null | undefined): void {
   triggerForceFeedback("branch-lock");
-  if (!stageEl) return;
+  if (!stageEl || typeof stageEl.animate !== "function") return;
   cancelSpringAnim(stageEl);
   const anim = stageEl.animate(
     [
@@ -301,10 +346,10 @@ export function installDocumentSpringDelegation(): void {
  * Injects pure black/white theme styles + spring tactile physics directly into <web-git-graph>'s open ShadowRoot!
  */
 export function instrumentWebGitGraphShadow(
-  graphEl: HTMLElement,
+  graphEl: HTMLElement | null | undefined,
   onBranchChipClick?: (detail: { refText: string; isRemote: boolean; isTag: boolean; clientX: number; clientY: number }) => void
 ): void {
-  const shadow = graphEl.shadowRoot;
+  const shadow = graphEl?.shadowRoot;
   if (!shadow || shadow.querySelector("#ag-tactile-shadow-style")) return;
 
   const style = document.createElement("style");
@@ -378,13 +423,14 @@ export function instrumentWebGitGraphShadow(
 
   let selectorCheckDone = false;
   let selectorCheckTimer: ReturnType<typeof setTimeout> | null = null;
+  let checkObserver: MutationObserver | null = null;
   const hasNonStyleChildren = () =>
-    Array.from(shadow.children).some((el) => el.tagName !== "STYLE");
+    Array.from(shadow.children || []).some((el) => el.tagName !== "STYLE");
   const checkExpectedSelectors = () => {
     if (selectorCheckDone) return;
     if (!hasNonStyleChildren()) return;
     selectorCheckDone = true;
-    checkObserver.disconnect();
+    checkObserver?.disconnect();
     for (const sel of [".toolbar", ".ref-select"]) {
       if (!shadow.querySelector(sel)) {
         console.warn(
@@ -393,19 +439,23 @@ export function instrumentWebGitGraphShadow(
       }
     }
   };
-  const checkObserver = new MutationObserver(() => {
-    if (selectorCheckDone || selectorCheckTimer !== null) return;
-    if (!hasNonStyleChildren()) return;
-    selectorCheckTimer = setTimeout(checkExpectedSelectors, 0);
-  });
   if (hasNonStyleChildren()) {
     selectorCheckTimer = setTimeout(checkExpectedSelectors, 0);
-  } else {
+  } else if (typeof MutationObserver === "function") {
+    checkObserver = new MutationObserver(() => {
+      if (selectorCheckDone || selectorCheckTimer !== null) return;
+      if (!hasNonStyleChildren()) return;
+      selectorCheckTimer = setTimeout(checkExpectedSelectors, 0);
+    });
     checkObserver.observe(shadow, { childList: true, subtree: true });
     setTimeout(() => {
       if (!selectorCheckDone) {
         selectorCheckDone = true;
-        checkObserver.disconnect();
+        if (selectorCheckTimer !== null) {
+          clearTimeout(selectorCheckTimer);
+          selectorCheckTimer = null;
+        }
+        checkObserver?.disconnect();
       }
     }, 5000);
   }
@@ -415,9 +465,9 @@ export function instrumentWebGitGraphShadow(
   shadow.addEventListener("pointerdown", (ev) => {
     const e = ev as PointerEvent;
     if (e.button !== 0) return;
-    const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>(
-      ".ref, .ref-select, .icon-button, .menu-item, .action"
-    );
+    const rawTarget = e.target as { closest?: (sel: string) => HTMLElement | null } | null;
+    if (!rawTarget || typeof rawTarget.closest !== "function") return;
+    const btn = rawTarget.closest(WGG_TACTILE_INTERACTIVE_SELECTOR);
     if (!btn || btn.hasAttribute("disabled")) return;
     pressedShadowEl = btn;
     const isRef = btn.classList.contains("ref") || btn.classList.contains("ref-select");
@@ -437,7 +487,9 @@ export function instrumentWebGitGraphShadow(
   if (onBranchChipClick) {
     shadow.addEventListener("click", (ev) => {
       const e = ev as MouseEvent;
-      const chip = (e.target as HTMLElement | null)?.closest<HTMLElement>(".ref");
+      const rawTarget = e.target as { closest?: (sel: string) => HTMLElement | null } | null;
+      if (!rawTarget || typeof rawTarget.closest !== "function") return;
+      const chip = rawTarget.closest(".ref");
       if (!chip) return;
       if (chip.classList.contains("stash")) return;
       e.stopPropagation();

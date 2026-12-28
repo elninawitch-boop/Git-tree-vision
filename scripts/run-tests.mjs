@@ -148,6 +148,17 @@ try {
     logLevel: "warning"
   });
 
+  await esbuild.build({
+    absWorkingDir: rootDir,
+    entryPoints: [path.join(rootDir, "src", "ui", "tactile.ts")],
+    bundle: true,
+    platform: "node",
+    target: "node22",
+    format: "esm",
+    outfile: path.join(tmpDir, "tactile.mjs"),
+    logLevel: "warning"
+  });
+
   const result = spawnSync(
     process.execPath,
     [
