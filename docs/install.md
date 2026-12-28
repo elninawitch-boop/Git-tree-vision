@@ -82,6 +82,8 @@ npm run web
 node dist/cli.mjs [repo-path] [--no-open]
 ```
 
+Once the Antigravity plugin has started at least once, `npm run web` automatically discovers and shares its plugin data directory (`state.json`, protected by `state.json.lock`); pass `--data_dir=<dir>` or set `GTV_DATA_DIR` to override it.
+
 ### Manual update
 
 1. Pull the latest `main` branch in your source folder (or re-download the zip).
@@ -183,6 +185,8 @@ npm run web
 # 或
 node dist/cli.mjs [仓库路径] [--no-open]
 ```
+
+只要 Antigravity 插件启动过一次，`npm run web` 会自动发现并共享同一份插件数据目录（`state.json`，由 `state.json.lock` 保护）；也可用 `--data_dir=<dir>` 或环境变量 `GTV_DATA_DIR` 手动覆盖。
 
 ### 手动更新
 

@@ -92,7 +92,7 @@ Security controls enforced unconditionally on the local HTTP server (`src/server
 - Per-launch random token passed via the URL `#fragment` (stripped from the address bar on connect) and verified via `X-GTV-Token` with `crypto.timingSafeEqual` (`401`).
 - No `Access-Control-Allow-*` headers emitted on any response; strict CSP with `frame-ancestors 'none'`.
 
-Differences vs MCP App mode: host-only actions ("Attach commit to chat", "Ask AI", "Open file in editor") are hidden in standalone browser mode.
+Differences vs MCP App mode: host-only actions ("Attach commit to chat", "Ask AI", "Open file in editor") are hidden in standalone browser mode. Once the Antigravity plugin has started at least once, `npm run web` automatically discovers and shares the same plugin data directory (`state.json`, protected by `state.json.lock`); pass `--data_dir=<dir>` or set `GTV_DATA_DIR` to override it.
 
 ## Local development
 

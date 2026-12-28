@@ -36,7 +36,8 @@ try {
 
   const transport = new StdioClientTransport({
     command: "node",
-    args: [serverEntry, `--data_dir=${testDataDir}`]
+    args: [serverEntry, `--data_dir=${testDataDir}`],
+    env: { ...process.env, GTV_SKIP_DATA_DIR_LINK: "1" }
   });
 
   const client = new Client({ name: "verifier", version: "1.0.0" }, { capabilities: {} });

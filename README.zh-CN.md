@@ -92,7 +92,7 @@ node dist/cli.mjs [仓库路径] [--port=0] [--no-open]
 - 每次启动生成随机 Token，经 URL `#fragment` 传入浏览器（连接后立即从地址栏清除），请求通过 `X-GTV-Token` 携带并用 `crypto.timingSafeEqual` 校验（失败返回 `401`）。
 - 不返回任何 `Access-Control-Allow-*` 响应头，页面下发严格 CSP（`frame-ancestors 'none'`）。
 
-与 MCP App 模式的差异：独立网页模式下自动隐藏依赖宿主的按钮（「附加提交到对话」「让 AI 分析 / 解冲突」「在编辑器打开文件」）。
+与 MCP App 模式的差异：独立网页模式下自动隐藏依赖宿主的按钮（「附加提交到对话」「让 AI 分析 / 解冲突」「在编辑器打开文件」）。只要 Antigravity 插件启动过一次，`npm run web` 会自动发现并共享同一份插件数据目录（`state.json`，由 `state.json.lock` 保护）；也可用 `--data_dir=<dir>` 或环境变量 `GTV_DATA_DIR` 手动覆盖。
 
 ## 本地开发与校验
 

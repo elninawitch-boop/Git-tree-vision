@@ -11,6 +11,52 @@ var __export = (target, all) => {
 import { spawn as spawn3 } from "node:child_process";
 import path3 from "node:path";
 
+// src/cli-helpers.ts
+function parseCliArgs(argv) {
+  let targetPath;
+  let port;
+  let dataDir;
+  let openBrowser = true;
+  let help = false;
+  for (const arg of argv) {
+    if (arg === "--help" || arg === "-h") {
+      help = true;
+    } else if (arg === "--no-open") {
+      openBrowser = false;
+    } else if (arg.startsWith("--path=")) {
+      const val = arg.slice("--path=".length).trim();
+      if (val) targetPath = val;
+    } else if (arg.startsWith("--port=")) {
+      const num = Number(arg.slice("--port=".length).trim());
+      if (Number.isInteger(num) && num >= 0 && num <= 65535) port = num;
+    } else if (arg.startsWith("--data_dir=")) {
+      const val = arg.slice("--data_dir=".length).trim();
+      if (val) dataDir = val;
+    } else if (!arg.startsWith("-") && !targetPath) {
+      targetPath = arg;
+    }
+  }
+  return { path: targetPath, port, dataDir, openBrowser, help };
+}
+function buildBrowserOpenSpec(platform, url2) {
+  if (platform === "win32") {
+    return {
+      cmd: "powershell.exe",
+      args: [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "if ($env:GTV_OPEN_URL) { Start-Process -FilePath $env:GTV_OPEN_URL -ErrorAction Stop }"
+      ],
+      env: { GTV_OPEN_URL: url2 },
+      detached: false,
+      windowsHide: true
+    };
+  }
+  if (platform === "darwin") return { cmd: "open", args: [url2], detached: true };
+  return { cmd: "xdg-open", args: [url2], detached: true };
+}
+
 // src/server-http.ts
 import crypto2 from "node:crypto";
 import fsp2 from "node:fs/promises";
@@ -21018,12 +21064,46 @@ function configureGitProcessEnv() {
   process.env.GIT_TERMINAL_PROMPT = "0";
 }
 configureGitProcessEnv();
-function parseDataDir(argv = process.argv.slice(2)) {
+function parseExplicitDataDir(argv = process.argv.slice(2)) {
   for (const arg of argv) {
     if (arg.startsWith("--data_dir=")) {
       const val = arg.slice("--data_dir=".length).trim();
       if (val) return path.resolve(val);
     }
+  }
+  return void 0;
+}
+function getSharedDataDirLocatorPath(env = process.env, platform = process.platform, homeDir = os.homedir()) {
+  const override = env.GTV_DATA_DIR_LOCATOR?.trim();
+  if (override) return path.resolve(override);
+  if (platform === "win32") {
+    return path.join(
+      env.LOCALAPPDATA || path.join(homeDir, "AppData", "Local"),
+      "git-tree-vision",
+      "data-dir.json"
+    );
+  }
+  if (platform === "darwin") {
+    return path.join(homeDir, "Library", "Application Support", "git-tree-vision", "data-dir.json");
+  }
+  return path.join(env.XDG_CONFIG_HOME || path.join(homeDir, ".config"), "git-tree-vision", "data-dir.json");
+}
+function parseDataDir(argv = process.argv.slice(2), options) {
+  const explicit = parseExplicitDataDir(argv);
+  if (explicit) return explicit;
+  const env = options?.env ?? process.env;
+  const envDir = env.GTV_DATA_DIR?.trim();
+  if (envDir) return path.resolve(envDir);
+  const locatorPath = options?.locatorPath || getSharedDataDirLocatorPath(env);
+  try {
+    if (fs.existsSync(locatorPath)) {
+      const parsed = JSON.parse(fs.readFileSync(locatorPath, "utf8"));
+      if (parsed && typeof parsed.dataDir === "string" && parsed.dataDir.trim()) {
+        const candidate = path.resolve(parsed.dataDir.trim());
+        if (fs.existsSync(candidate)) return candidate;
+      }
+    }
+  } catch {
   }
   return path.join(os.homedir(), ".gemini", "config", "plugin-data", "git-graph");
 }
@@ -21819,7 +21899,16 @@ var GitWorkbenchEngine = class {
       entries: dirs.slice(0, 300)
     };
   }
+  refreshSharedStateFromDisk() {
+    const disk = this.readPersistedStateFromDisk();
+    if (!disk) return;
+    this.state.recentPaths = mergeRecentLists(disk.recentPaths, this.state.recentPaths, 15);
+    this.state.recentRemotes = mergeRecentLists(disk.recentRemotes, this.state.recentRemotes, 15);
+    this.state.repoIdMap = { ...this.state.repoIdMap, ...disk.repoIdMap };
+    this.state.canvasUndoMap = { ...this.state.canvasUndoMap, ...disk.canvasUndoMap };
+  }
   async getInitialBundle(overrides) {
+    this.refreshSharedStateFromDisk();
     if (overrides?.mode) this.state.activeMode = overrides.mode;
     if (overrides?.remoteRepo) {
       this.state.activeMode = "remote";
@@ -23116,7 +23205,8 @@ function validateRpcArgs(command, args) {
 }
 async function startHttpWorkbenchServer(options = {}) {
   configureGitProcessEnv();
-  const engine = options.engine ?? new GitWorkbenchEngine(options.dataDir ?? parseDataDir());
+  const resolvedDataDir = options.dataDir ? path2.resolve(options.dataDir) : parseDataDir();
+  const engine = options.engine ?? new GitWorkbenchEngine(resolvedDataDir);
   const token = options.token || crypto2.randomBytes(32).toString("hex");
   const appHtmlPath = options.appHtmlPath || process.env.GIT_GRAPH_APP_HTML || path2.join(__dirname, "app.html");
   const initialPath = options.initialPath ? path2.resolve(options.initialPath) : void 0;
@@ -23220,49 +23310,49 @@ async function startHttpWorkbenchServer(options = {}) {
   const close = () => new Promise((resolve2, reject) => {
     server.close((err) => err ? reject(err) : resolve2());
   });
-  return { server, port: boundPort, origin, url: url2, token, engine, close };
+  return { server, port: boundPort, origin, url: url2, token, dataDir: resolvedDataDir, engine, close };
 }
 
 // src/cli.ts
-function parseCliArgs(argv) {
-  let targetPath;
-  let port;
-  let dataDir;
-  let openBrowser = true;
-  let help = false;
-  for (const arg of argv) {
-    if (arg === "--help" || arg === "-h") {
-      help = true;
-    } else if (arg === "--no-open") {
-      openBrowser = false;
-    } else if (arg.startsWith("--path=")) {
-      const val = arg.slice("--path=".length).trim();
-      if (val) targetPath = val;
-    } else if (arg.startsWith("--port=")) {
-      const num = Number(arg.slice("--port=".length).trim());
-      if (Number.isInteger(num) && num >= 0 && num <= 65535) port = num;
-    } else if (arg.startsWith("--data_dir=")) {
-      const val = arg.slice("--data_dir=".length).trim();
-      if (val) dataDir = val;
-    } else if (!arg.startsWith("-") && !targetPath) {
-      targetPath = arg;
-    }
-  }
-  return { path: targetPath, port, dataDir, openBrowser, help };
-}
-function buildBrowserOpenSpec(platform, url2) {
-  if (platform === "win32") return { cmd: "explorer.exe", args: [url2] };
-  if (platform === "darwin") return { cmd: "open", args: [url2] };
-  return { cmd: "xdg-open", args: [url2] };
-}
 function tryOpenBrowser(url2) {
+  if (!url2.startsWith("http://") && !url2.startsWith("https://")) return;
   const spec = buildBrowserOpenSpec(process.platform, url2);
+  const detached = Boolean(spec.detached);
+  let reported = false;
+  let stderrText = "";
+  const reportFailure = (detail) => {
+    if (reported) return;
+    reported = true;
+    const singleLine = detail ? detail.replace(/\s+/g, " ").trim() : "";
+    const suffix = singleLine ? ` (${singleLine})` : "";
+    process.stderr.write(
+      `[git-tree-vision] Could not open browser automatically. Open the URL above manually.${suffix}
+`
+    );
+  };
   try {
-    const child = spawn3(spec.cmd, spec.args, { detached: true, stdio: "ignore" });
-    child.on("error", () => {
+    const child = spawn3(spec.cmd, spec.args, {
+      detached,
+      stdio: detached ? "ignore" : ["ignore", "ignore", "pipe"],
+      env: spec.env ? { ...process.env, ...spec.env } : process.env,
+      windowsHide: Boolean(spec.windowsHide)
     });
-    child.unref();
-  } catch {
+    if (child.stderr) {
+      child.stderr.on("data", (chunk) => {
+        stderrText += String(chunk);
+      });
+    }
+    child.on("error", (err) => {
+      reportFailure(err instanceof Error ? err.message : String(err));
+    });
+    child.on("exit", (code) => {
+      if (typeof code === "number" && code !== 0) {
+        reportFailure(stderrText || `exit code ${code}`);
+      }
+    });
+    if (detached) child.unref();
+  } catch (err) {
+    reportFailure(err instanceof Error ? err.message : String(err));
   }
 }
 async function main() {
@@ -23291,6 +23381,8 @@ async function main() {
   process.stdout.write(`Git Tree Vision standalone server listening on ${handle.url}
 `);
   process.stdout.write(`Workspace: ${initialPath}
+`);
+  process.stdout.write(`Data dir: ${handle.dataDir}
 `);
   process.stdout.write("Press Ctrl+C to stop.\n");
   if (parsed.openBrowser) {

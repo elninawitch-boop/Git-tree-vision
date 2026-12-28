@@ -16,7 +16,9 @@ import {
   configureGitProcessEnv,
   GIT_ACTION_NAMES,
   GitWorkbenchEngine,
-  parseDataDir
+  parseDataDir,
+  parseExplicitDataDir,
+  recordSharedDataDir
 } from "./core/git-actions";
 import { localGraphOpInputSchema, remoteGitHubInputSchema } from "./mcp-schemas";
 
@@ -33,7 +35,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_URI = "ui://git-graph/app.html";
 const APP_HTML_PATH = process.env.GIT_GRAPH_APP_HTML || path.join(__dirname, "app.html");
 
-const engine = new GitWorkbenchEngine(parseDataDir());
+const explicitDataDir = parseExplicitDataDir();
+const resolvedDataDir = parseDataDir();
+if (explicitDataDir) {
+  recordSharedDataDir(resolvedDataDir);
+}
+const engine = new GitWorkbenchEngine(resolvedDataDir);
 
 // Create MCP Server (Thin Adapter over platform-agnostic GitWorkbenchEngine)
 const server = new McpServer({

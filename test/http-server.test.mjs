@@ -7,6 +7,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { buildBrowserOpenSpec, parseCliArgs } from "../.tmp-test/cli-helpers.mjs";
 import { startHttpWorkbenchServer } from "../.tmp-test/server-http.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -211,5 +212,59 @@ describe("Task 2.1 hardened standalone HTTP server", () => {
       await handle.close();
       env.cleanup();
     }
+  });
+
+  it("builds safe cross-platform browser open specs preserving query and fragment", () => {
+    const url = "http://127.0.0.1:59712/?transport=http#token=abc123";
+
+    const win = buildBrowserOpenSpec("win32", url);
+    assert.equal(win.cmd, "powershell.exe");
+    assert.equal(win.detached, false);
+    assert.equal(win.windowsHide, true);
+    assert.equal(win.env?.GTV_OPEN_URL, url);
+    assert.equal(win.args.includes("-WindowStyle"), false);
+    assert.equal(win.args.join(" ").includes("Start-Process -FilePath $env:GTV_OPEN_URL"), true);
+    assert.equal(win.cmd.toLowerCase().includes("explorer"), false);
+    assert.equal(win.cmd.toLowerCase().includes("cmd.exe"), false);
+    assert.equal(win.args.join(" ").includes("abc123"), false);
+
+    const mac = buildBrowserOpenSpec("darwin", url);
+    assert.equal(mac.cmd, "open");
+    assert.equal(mac.detached, true);
+    assert.deepEqual(mac.args, [url]);
+
+    const linux = buildBrowserOpenSpec("linux", url);
+    assert.equal(linux.cmd, "xdg-open");
+    assert.equal(linux.detached, true);
+    assert.deepEqual(linux.args, [url]);
+  });
+
+  it("parses CLI flags and positional repository path", () => {
+    assert.deepEqual(parseCliArgs([]), {
+      path: undefined,
+      port: undefined,
+      dataDir: undefined,
+      openBrowser: true,
+      help: false
+    });
+
+    assert.deepEqual(
+      parseCliArgs(["E:/repo", "--port=4123", "--data_dir=E:/data", "--no-open"]),
+      {
+        path: "E:/repo",
+        port: 4123,
+        dataDir: "E:/data",
+        openBrowser: false,
+        help: false
+      }
+    );
+
+    assert.deepEqual(parseCliArgs(["--path=D:/other", "--help"]), {
+      path: "D:/other",
+      port: undefined,
+      dataDir: undefined,
+      openBrowser: true,
+      help: true
+    });
   });
 });

@@ -195,6 +195,7 @@ export interface HttpWorkbenchServerHandle {
   origin: string;
   url: string;
   token: string;
+  dataDir: string;
   engine: GitWorkbenchEngine;
   close: () => Promise<void>;
 }
@@ -203,7 +204,8 @@ export async function startHttpWorkbenchServer(
   options: HttpWorkbenchServerOptions = {}
 ): Promise<HttpWorkbenchServerHandle> {
   configureGitProcessEnv();
-  const engine = options.engine ?? new GitWorkbenchEngine(options.dataDir ?? parseDataDir());
+  const resolvedDataDir = options.dataDir ? path.resolve(options.dataDir) : parseDataDir();
+  const engine = options.engine ?? new GitWorkbenchEngine(resolvedDataDir);
   const token = options.token || crypto.randomBytes(32).toString("hex");
   const appHtmlPath =
     options.appHtmlPath || process.env.GIT_GRAPH_APP_HTML || path.join(__dirname, "app.html");
@@ -326,5 +328,5 @@ export async function startHttpWorkbenchServer(
       server.close((err) => (err ? reject(err) : resolve()));
     });
 
-  return { server, port: boundPort, origin, url, token, engine, close };
+  return { server, port: boundPort, origin, url, token, dataDir: resolvedDataDir, engine, close };
 }

@@ -24,12 +24,129 @@ export function configureGitProcessEnv(): void {
 
 configureGitProcessEnv();
 
-export function parseDataDir(argv: string[] = process.argv.slice(2)): string {
+export function parseExplicitDataDir(argv: string[] = process.argv.slice(2)): string | undefined {
   for (const arg of argv) {
     if (arg.startsWith("--data_dir=")) {
       const val = arg.slice("--data_dir=".length).trim();
       if (val) return path.resolve(val);
     }
+  }
+  return undefined;
+}
+
+export function getSharedDataDirLocatorPath(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  homeDir: string = os.homedir()
+): string {
+  const override = env.GTV_DATA_DIR_LOCATOR?.trim();
+  if (override) return path.resolve(override);
+  if (platform === "win32") {
+    return path.join(
+      env.LOCALAPPDATA || path.join(homeDir, "AppData", "Local"),
+      "git-tree-vision",
+      "data-dir.json"
+    );
+  }
+  if (platform === "darwin") {
+    return path.join(homeDir, "Library", "Application Support", "git-tree-vision", "data-dir.json");
+  }
+  return path.join(env.XDG_CONFIG_HOME || path.join(homeDir, ".config"), "git-tree-vision", "data-dir.json");
+}
+
+export function isEphemeralDataDir(dirPath: string): boolean {
+  const resolved = path.resolve(dirPath);
+  const tmpRoot = path.resolve(os.tmpdir());
+  const normResolved = process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  const normTmp = process.platform === "win32" ? tmpRoot.toLowerCase() : tmpRoot;
+  if (normResolved === normTmp || normResolved.startsWith(normTmp + path.sep)) {
+    return true;
+  }
+  const segments = resolved.split(/[\\/]+/).map((s) => s.toLowerCase());
+  return segments.includes(".tmp-verify") || segments.includes(".tmp-test");
+}
+
+export function recordSharedDataDir(
+  dataDir: string,
+  options?: { locatorPath?: string; env?: NodeJS.ProcessEnv; allowEphemeral?: boolean }
+): boolean {
+  const env = options?.env ?? process.env;
+  if (env.GTV_SKIP_DATA_DIR_LINK === "1") return false;
+  const resolved = path.resolve(dataDir);
+  if (!options?.allowEphemeral && isEphemeralDataDir(resolved)) return false;
+  const locatorPath = options?.locatorPath || getSharedDataDirLocatorPath(env);
+  try {
+    if (fs.existsSync(locatorPath)) {
+      try {
+        const existing = JSON.parse(fs.readFileSync(locatorPath, "utf8"));
+        if (existing && typeof existing.dataDir === "string" && path.resolve(existing.dataDir) === resolved) {
+          return true;
+        }
+      } catch {
+        // overwrite invalid locator JSON
+      }
+    }
+    fs.mkdirSync(resolved, { recursive: true });
+    fs.mkdirSync(path.dirname(locatorPath), { recursive: true });
+    const tmpFile = `${locatorPath}.${process.pid}.${Date.now()}.tmp`;
+    const payload = JSON.stringify({ dataDir: resolved, updatedAt: Date.now() }, null, 2);
+    fs.writeFileSync(tmpFile, payload, { encoding: "utf8", mode: 0o600 });
+    try {
+      let lastErr: unknown;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        try {
+          fs.renameSync(tmpFile, locatorPath);
+          lastErr = undefined;
+          break;
+        } catch (err) {
+          lastErr = err;
+          const code = (err as NodeJS.ErrnoException)?.code;
+          if (code === "EPERM" || code === "EACCES" || code === "EBUSY") {
+            const end = Date.now() + 25 * (attempt + 1);
+            while (Date.now() < end) {
+              // short sync backoff for Windows rename contention
+            }
+            continue;
+          }
+          break;
+        }
+      }
+      if (lastErr) {
+        fs.writeFileSync(locatorPath, payload, { encoding: "utf8", mode: 0o600 });
+      }
+    } finally {
+      try {
+        fs.rmSync(tmpFile, { force: true });
+      } catch {
+        // ignore cleanup failure
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function parseDataDir(
+  argv: string[] = process.argv.slice(2),
+  options?: { locatorPath?: string; env?: NodeJS.ProcessEnv }
+): string {
+  const explicit = parseExplicitDataDir(argv);
+  if (explicit) return explicit;
+  const env = options?.env ?? process.env;
+  const envDir = env.GTV_DATA_DIR?.trim();
+  if (envDir) return path.resolve(envDir);
+  const locatorPath = options?.locatorPath || getSharedDataDirLocatorPath(env);
+  try {
+    if (fs.existsSync(locatorPath)) {
+      const parsed = JSON.parse(fs.readFileSync(locatorPath, "utf8"));
+      if (parsed && typeof parsed.dataDir === "string" && parsed.dataDir.trim()) {
+        const candidate = path.resolve(parsed.dataDir.trim());
+        if (fs.existsSync(candidate)) return candidate;
+      }
+    }
+  } catch {
+    // fall back to default path
   }
   return path.join(os.homedir(), ".gemini", "config", "plugin-data", "git-graph");
 }
@@ -1204,7 +1321,17 @@ export class GitWorkbenchEngine {
     };
   }
 
+  private refreshSharedStateFromDisk(): void {
+    const disk = this.readPersistedStateFromDisk();
+    if (!disk) return;
+    this.state.recentPaths = mergeRecentLists(disk.recentPaths, this.state.recentPaths, 15);
+    this.state.recentRemotes = mergeRecentLists(disk.recentRemotes, this.state.recentRemotes, 15);
+    this.state.repoIdMap = { ...this.state.repoIdMap, ...disk.repoIdMap };
+    this.state.canvasUndoMap = { ...this.state.canvasUndoMap, ...disk.canvasUndoMap };
+  }
+
   async getInitialBundle(overrides?: InitialBundleOverrides): Promise<WorkbenchBundle> {
+    this.refreshSharedStateFromDisk();
     if (overrides?.mode) this.state.activeMode = overrides.mode;
     if (overrides?.remoteRepo) {
       this.state.activeMode = "remote";

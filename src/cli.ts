@@ -2,64 +2,54 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
 
+import {
+  buildBrowserOpenSpec,
+  parseCliArgs,
+  type BrowserOpenSpec,
+  type CliArgs
+} from "./cli-helpers";
 import { startHttpWorkbenchServer } from "./server-http";
 
-export interface CliArgs {
-  path?: string;
-  port?: number;
-  dataDir?: string;
-  openBrowser: boolean;
-  help: boolean;
-}
-
-export function parseCliArgs(argv: string[]): CliArgs {
-  let targetPath: string | undefined;
-  let port: number | undefined;
-  let dataDir: string | undefined;
-  let openBrowser = true;
-  let help = false;
-
-  for (const arg of argv) {
-    if (arg === "--help" || arg === "-h") {
-      help = true;
-    } else if (arg === "--no-open") {
-      openBrowser = false;
-    } else if (arg.startsWith("--path=")) {
-      const val = arg.slice("--path=".length).trim();
-      if (val) targetPath = val;
-    } else if (arg.startsWith("--port=")) {
-      const num = Number(arg.slice("--port=".length).trim());
-      if (Number.isInteger(num) && num >= 0 && num <= 65535) port = num;
-    } else if (arg.startsWith("--data_dir=")) {
-      const val = arg.slice("--data_dir=".length).trim();
-      if (val) dataDir = val;
-    } else if (!arg.startsWith("-") && !targetPath) {
-      targetPath = arg;
-    }
-  }
-
-  return { path: targetPath, port, dataDir, openBrowser, help };
-}
-
-export function buildBrowserOpenSpec(
-  platform: NodeJS.Platform,
-  url: string
-): { cmd: string; args: string[] } {
-  if (platform === "win32") return { cmd: "explorer.exe", args: [url] };
-  if (platform === "darwin") return { cmd: "open", args: [url] };
-  return { cmd: "xdg-open", args: [url] };
-}
+export { buildBrowserOpenSpec, parseCliArgs, type BrowserOpenSpec, type CliArgs };
 
 function tryOpenBrowser(url: string): void {
+  if (!url.startsWith("http://") && !url.startsWith("https://")) return;
   const spec = buildBrowserOpenSpec(process.platform, url);
+  const detached = Boolean(spec.detached);
+  let reported = false;
+  let stderrText = "";
+  const reportFailure = (detail?: string) => {
+    if (reported) return;
+    reported = true;
+    const singleLine = detail ? detail.replace(/\s+/g, " ").trim() : "";
+    const suffix = singleLine ? ` (${singleLine})` : "";
+    process.stderr.write(
+      `[git-tree-vision] Could not open browser automatically. Open the URL above manually.${suffix}\n`
+    );
+  };
   try {
-    const child = spawn(spec.cmd, spec.args, { detached: true, stdio: "ignore" });
-    child.on("error", () => {
-      // Browser launcher unavailable; URL is already printed to stdout.
+    const child = spawn(spec.cmd, spec.args, {
+      detached,
+      stdio: detached ? "ignore" : ["ignore", "ignore", "pipe"],
+      env: spec.env ? { ...process.env, ...spec.env } : process.env,
+      windowsHide: Boolean(spec.windowsHide)
     });
-    child.unref();
-  } catch {
-    // Browser launcher unavailable; URL is already printed to stdout.
+    if (child.stderr) {
+      child.stderr.on("data", (chunk: Buffer | string) => {
+        stderrText += String(chunk);
+      });
+    }
+    child.on("error", (err) => {
+      reportFailure(err instanceof Error ? err.message : String(err));
+    });
+    child.on("exit", (code) => {
+      if (typeof code === "number" && code !== 0) {
+        reportFailure(stderrText || `exit code ${code}`);
+      }
+    });
+    if (detached) child.unref();
+  } catch (err) {
+    reportFailure(err instanceof Error ? err.message : String(err));
   }
 }
 
@@ -90,6 +80,7 @@ async function main(): Promise<void> {
 
   process.stdout.write(`Git Tree Vision standalone server listening on ${handle.url}\n`);
   process.stdout.write(`Workspace: ${initialPath}\n`);
+  process.stdout.write(`Data dir: ${handle.dataDir}\n`);
   process.stdout.write("Press Ctrl+C to stop.\n");
 
   if (parsed.openBrowser) {

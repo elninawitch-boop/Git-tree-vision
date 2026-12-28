@@ -6,7 +6,16 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
 
-import { GitWorkbenchEngine, GIT_ACTION_NAMES, buildTerminalLaunch } from "../.tmp-test/git-actions.mjs";
+import {
+  GitWorkbenchEngine,
+  GIT_ACTION_NAMES,
+  buildTerminalLaunch,
+  getSharedDataDirLocatorPath,
+  isEphemeralDataDir,
+  parseDataDir,
+  parseExplicitDataDir,
+  recordSharedDataDir
+} from "../.tmp-test/git-actions.mjs";
 
 const TMP_BASE = process.env.GTV_TEST_TMP || os.tmpdir();
 
@@ -1056,5 +1065,98 @@ describe("Task 1.3 buildTerminalLaunch", () => {
     const defaultLinuxSpec = buildTerminalLaunch("linux", "/tmp/repo");
     assert.equal(defaultLinuxSpec.cmd, "x-terminal-emulator");
     assert.deepEqual(defaultLinuxSpec.args, []);
+  });
+});
+
+describe("Shared data directory discovery & live sync", () => {
+  it("records locator JSON and resolves shared dataDir with explicit/env precedence", () => {
+    const root = fs.mkdtempSync(path.join(TMP_BASE, "gtv-shared-loc-"));
+    try {
+      const locatorPath = path.join(root, "locator", "data-dir.json");
+      const sharedDir = path.join(root, "plugin-data");
+      const explicitDir = path.join(root, "explicit-data");
+      const envDir = path.join(root, "env-data");
+      fs.mkdirSync(sharedDir, { recursive: true });
+
+      const recorded = recordSharedDataDir(sharedDir, {
+        locatorPath,
+        env: {},
+        allowEphemeral: true
+      });
+      assert.equal(recorded, true);
+      assert.equal(parseDataDir([], { locatorPath, env: {} }), path.resolve(sharedDir));
+      assert.equal(
+        parseDataDir([], { locatorPath, env: { GTV_DATA_DIR: envDir } }),
+        path.resolve(envDir)
+      );
+      assert.equal(
+        parseDataDir([`--data_dir=${explicitDir}`], {
+          locatorPath,
+          env: { GTV_DATA_DIR: envDir }
+        }),
+        path.resolve(explicitDir)
+      );
+      assert.equal(parseExplicitDataDir([`--data_dir=${explicitDir}`]), path.resolve(explicitDir));
+      assert.equal(parseExplicitDataDir([]), undefined);
+
+      // Missing target directory falls back cleanly to default directory
+      fs.rmSync(sharedDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      const fallback = parseDataDir([], { locatorPath, env: {} });
+      assert.equal(fallback, path.join(os.homedir(), ".gemini", "config", "plugin-data", "git-graph"));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
+  it("skips ephemeral directories and honors GTV_SKIP_DATA_DIR_LINK", () => {
+    const root = fs.mkdtempSync(path.join(TMP_BASE, "gtv-shared-skip-"));
+    try {
+      const locatorPath = path.join(root, "data-dir.json");
+      assert.equal(isEphemeralDataDir(path.join(os.tmpdir(), "some-gtv-dir")), true);
+      assert.equal(isEphemeralDataDir(path.join("E:", "repo", ".tmp-verify", "plugin-data")), true);
+      assert.equal(isEphemeralDataDir(path.join("E:", "repo", ".tmp-test", "data")), true);
+
+      assert.equal(recordSharedDataDir(root, { locatorPath, env: {} }), false);
+      assert.equal(fs.existsSync(locatorPath), false);
+
+      assert.equal(
+        recordSharedDataDir(root, {
+          locatorPath,
+          env: { GTV_SKIP_DATA_DIR_LINK: "1" },
+          allowEphemeral: true
+        }),
+        false
+      );
+      assert.equal(fs.existsSync(locatorPath), false);
+
+      const winLocator = getSharedDataDirLocatorPath(
+        { LOCALAPPDATA: "C:\\Users\\demo\\AppData\\Local" },
+        "win32",
+        "C:\\Users\\demo"
+      );
+      assert.equal(
+        winLocator,
+        path.join("C:\\Users\\demo\\AppData\\Local", "git-tree-vision", "data-dir.json")
+      );
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
+  it("refreshes recentRemotes from disk when another engine updates shared state.json", async () => {
+    const env = createTempEnv();
+    try {
+      const engineA = new GitWorkbenchEngine(env.dataDir);
+      const engineB = new GitWorkbenchEngine(env.dataDir);
+
+      // Engine B opens a remote repo and persists to shared state.json
+      await engineB.getInitialBundle({ remoteRepo: "Lumidarin/agy-capsule", mode: "remote" });
+
+      // Already-running Engine A should see it on getInitialBundle()
+      const bundleA = await engineA.getInitialBundle({ path: env.repo, mode: "local" });
+      assert.equal(bundleA.recentRemotes.includes("Lumidarin/agy-capsule"), true);
+    } finally {
+      env.cleanup();
+    }
   });
 });
