@@ -44,7 +44,7 @@ src/ui/app.ts             工作台壳、分支控制、Commit / Push / 目录�
 src/ui/canvas.ts          交互画布、四向靠边自动滚屏、动画预演弹窗
 ```
 
-`src/ui/app.ts` 与 `src/ui/canvas.ts` 仅通过 `transport.invoke(...)` 通信，不直接导入 `@modelcontextprotocol/ext-apps`。`src/ui/transport.ts` 中已预留 `VsCodeWebviewTransport` 与 `HttpStandaloneTransport` 适配器，但本仓库目前尚未包含 VS Code 扩展宿主与独立 HTTP 服务。
+`src/ui/app.ts` 与 `src/ui/canvas.ts` 仅通过 `transport.invoke(...)` 通信，不直接导入 `@modelcontextprotocol/ext-apps`。`dist/cli.mjs`（`npm run web` / `node dist/cli.mjs`）已内置基于 `HttpStandaloneTransport` 的独立本地 HTTP 服务；`VsCodeWebviewTransport` 为预留适配器（本仓库暂未包含 VS Code 扩展宿主）。
 
 ## 限制与已知边界
 
@@ -73,6 +73,26 @@ src/ui/canvas.ts          交互画布、四向靠边自动滚屏、动画预演
    Copy-Item "E:\Git-tree-vision\dist\*" "$env:USERPROFILE\.gemini\config\plugins\git-graph\dist\" -Force
    ```
 3. 从 Antigravity 右侧辅助面板（`+` → `Git Graph`）或左侧 **Plugins** 菜单打开，也可在对话中调用 `open_git_graph`。
+
+## 独立本地网页模式
+
+无需启动 Antigravity，也可以直接在本地浏览器使用 Git Tree Vision：
+
+```bash
+npm run web
+# 或
+node dist/cli.mjs [仓库路径] [--port=0] [--no-open]
+```
+
+本地 HTTP 服务（`src/server-http.ts`）强制启用以下安全校验：
+
+- 仅绑定 `127.0.0.1`（默认端口 `0`，由系统分配空闲端口）。
+- 严格校验 `Host`（`127.0.0.1:<port>` / `localhost:<port>`）与 `Origin`（失败返回 `403`）。
+- `/api/rpc` 仅接受 `POST` 且 `Content-Type: application/json`（否则返回 `405` / `415`）。
+- 每次启动生成随机 Token，经 URL `#fragment` 传入浏览器（连接后立即从地址栏清除），请求通过 `X-GTV-Token` 携带并用 `crypto.timingSafeEqual` 校验（失败返回 `401`）。
+- 不返回任何 `Access-Control-Allow-*` 响应头，页面下发严格 CSP（`frame-ancestors 'none'`）。
+
+与 MCP App 模式的差异：独立网页模式下自动隐藏依赖宿主的按钮（「附加提交到对话」「让 AI 分析 / 解冲突」「在编辑器打开文件」）。
 
 ## 本地开发与校验
 

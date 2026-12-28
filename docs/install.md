@@ -68,10 +68,18 @@ If you are installing Git Tree Vision on behalf of a user, follow these rules:
 
 ### Build from source
 
-Prebuilt `dist/server.mjs` and `dist/app.html` are committed for convenience. If you prefer to build them locally before copying to the plugins directory (requires Node.js 22+):
+Prebuilt `dist/server.mjs`, `dist/app.html`, and `dist/cli.mjs` are committed for convenience. If you prefer to build them locally before copying to the plugins directory (requires Node.js 22+):
 
 ```bash
 npm ci && npm run build
+```
+
+You can also run the standalone local browser UI without Antigravity:
+
+```bash
+npm run web
+# or
+node dist/cli.mjs [repo-path] [--no-open]
 ```
 
 ### Manual update
@@ -162,10 +170,18 @@ Optional: remove saved recent paths and GitHub token under `%USERPROFILE%\.gemin
 
 ### 从源码构建
 
-仓库已内置构建产物 `dist/server.mjs` 与 `dist/app.html` 以便直接安装。如果希望在复制到插件目录前自行从源码构建（需要 Node.js 22+）：
+仓库已内置构建产物 `dist/server.mjs`、`dist/app.html` 与 `dist/cli.mjs` 以便直接安装。如果希望在复制到插件目录前自行从源码构建（需要 Node.js 22+）：
 
 ```bash
 npm ci && npm run build
+```
+
+如需脱离 Antigravity 直接在本地浏览器运行独立模式：
+
+```bash
+npm run web
+# 或
+node dist/cli.mjs [仓库路径] [--no-open]
 ```
 
 ### 手动更新

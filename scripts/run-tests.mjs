@@ -82,9 +82,48 @@ try {
     logLevel: "warning"
   });
 
+  await esbuild.build({
+    absWorkingDir: rootDir,
+    entryPoints: [path.join(rootDir, "src", "server-http.ts")],
+    bundle: true,
+    platform: "node",
+    target: "node22",
+    format: "esm",
+    outfile: path.join(tmpDir, "server-http.mjs"),
+    banner: {
+      js: [
+        'import { createRequire as __agCreateRequire } from "node:module";',
+        "const require = __agCreateRequire(import.meta.url);"
+      ].join("\n")
+    },
+    alias: {
+      "@web-git-graph/protocol": path.join(wggRoot, "protocol", "src"),
+      "@web-git-graph/node": path.join(wggRoot, "node", "src"),
+      "@web-git-graph/web": path.join(wggRoot, "web", "src")
+    },
+    logLevel: "warning"
+  });
+
+  await esbuild.build({
+    absWorkingDir: rootDir,
+    entryPoints: [path.join(rootDir, "src", "ui", "transport-helpers.ts")],
+    bundle: true,
+    platform: "node",
+    target: "node22",
+    format: "esm",
+    outfile: path.join(tmpDir, "transport-helpers.mjs"),
+    logLevel: "warning"
+  });
+
   const result = spawnSync(
     process.execPath,
-    ["--test", "test/git-actions.test.mjs", "test/security-ui.test.mjs", "test/server-schemas.test.mjs"],
+    [
+      "--test",
+      "test/git-actions.test.mjs",
+      "test/security-ui.test.mjs",
+      "test/server-schemas.test.mjs",
+      "test/http-server.test.mjs"
+    ],
     {
       cwd: rootDir,
       stdio: "inherit",

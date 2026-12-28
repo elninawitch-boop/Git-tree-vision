@@ -4,6 +4,9 @@
   "description": "Interactive Git Graph & Sidebar Workbench for Antigravity MCP Apps",
   "private": true,
   "type": "module",
+  "bin": {
+    "git-tree-vision": "./dist/cli.mjs"
+  },
   "license": "MIT",
   "engines": {
     "node": ">=22"
@@ -16,6 +19,7 @@
     "build": "npm run build:ui && npm run build:server",
     "build:ui": "vite build",
     "build:server": "node build-server.mjs",
+    "web": "node dist/cli.mjs",
     "test": "node scripts/run-tests.mjs",
     "verify": "node scripts/verify-mcp.mjs"
   },

@@ -5,14 +5,12 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const wggRoot = path.resolve(__dirname, "vendor", "web-git-graph");
 
-await esbuild.build({
+const sharedConfig = {
   absWorkingDir: __dirname,
-  entryPoints: [path.join(__dirname, "src", "server.ts")],
   bundle: true,
   platform: "node",
   target: "node22",
   format: "esm",
-  outfile: path.join(__dirname, "dist", "server.mjs"),
   banner: {
     js: [
       'import { createRequire as __agCreateRequire } from "node:module";',
@@ -25,4 +23,16 @@ await esbuild.build({
     "@web-git-graph/web": path.join(wggRoot, "web", "src")
   },
   logLevel: "info"
+};
+
+await esbuild.build({
+  ...sharedConfig,
+  entryPoints: [path.join(__dirname, "src", "server.ts")],
+  outfile: path.join(__dirname, "dist", "server.mjs")
+});
+
+await esbuild.build({
+  ...sharedConfig,
+  entryPoints: [path.join(__dirname, "src", "cli.ts")],
+  outfile: path.join(__dirname, "dist", "cli.mjs")
 });

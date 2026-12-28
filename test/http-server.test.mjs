@@ -1,0 +1,215 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { startHttpWorkbenchServer } from "../.tmp-test/server-http.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, "..");
+const appHtmlPath = path.join(rootDir, "dist", "app.html");
+const TMP_BASE = process.env.GTV_TEST_TMP || os.tmpdir();
+const SHA1 = "a".repeat(40);
+
+function createTempRepo() {
+  fs.mkdirSync(TMP_BASE, { recursive: true });
+  const root = fs.mkdtempSync(path.join(TMP_BASE, "gtv-http-"));
+  const repo = path.join(root, "repo");
+  const dataDir = path.join(root, "data");
+  fs.mkdirSync(repo, { recursive: true });
+  fs.mkdirSync(dataDir, { recursive: true });
+  execFileSync("git", ["-C", repo, "init", "-b", "main"], { encoding: "utf8" });
+  execFileSync("git", ["-C", repo, "config", "user.name", "HTTP Test"], { encoding: "utf8" });
+  execFileSync("git", ["-C", repo, "config", "user.email", "http@example.com"], { encoding: "utf8" });
+  fs.writeFileSync(path.join(repo, "README.md"), "# HTTP Test\n", "utf8");
+  execFileSync("git", ["-C", repo, "add", "."], { encoding: "utf8" });
+  execFileSync("git", ["-C", repo, "commit", "-m", "initial"], { encoding: "utf8" });
+  return {
+    root,
+    repo,
+    dataDir,
+    cleanup() {
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  };
+}
+
+function sendRequest({ port, method = "GET", reqPath = "/", headers = {}, body }) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        host: "127.0.0.1",
+        port,
+        method,
+        path: reqPath,
+        headers: {
+          Host: `127.0.0.1:${port}`,
+          ...headers
+        }
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          resolve({
+            status: res.statusCode,
+            headers: res.headers,
+            text: Buffer.concat(chunks).toString("utf8")
+          });
+        });
+      }
+    );
+    req.on("error", reject);
+    if (body !== undefined) req.write(body);
+    req.end();
+  });
+}
+
+function hasAnyCorsHeader(headers) {
+  return Object.keys(headers).some((k) => k.toLowerCase().startsWith("access-control-allow-"));
+}
+
+describe("Task 2.1 hardened standalone HTTP server", () => {
+  it("enforces Host, Origin, Content-Type, method, token, and no-CORS defenses", async () => {
+    const env = createTempRepo();
+    const handle = await startHttpWorkbenchServer({
+      port: 0,
+      dataDir: env.dataDir,
+      appHtmlPath,
+      initialPath: env.repo
+    });
+    try {
+      const validBody = JSON.stringify({ command: "app_get_state", args: {} });
+
+      // 1. Missing token -> 401 & no CORS
+      const noToken = await sendRequest({
+        port: handle.port,
+        method: "POST",
+        reqPath: "/api/rpc",
+        headers: { "Content-Type": "application/json" },
+        body: validBody
+      });
+      assert.equal(noToken.status, 401);
+      assert.equal(hasAnyCorsHeader(noToken.headers), false);
+
+      // 2. Wrong token -> 401
+      const badToken = await sendRequest({
+        port: handle.port,
+        method: "POST",
+        reqPath: "/api/rpc",
+        headers: { "Content-Type": "application/json", "X-GTV-Token": "wrong-token" },
+        body: validBody
+      });
+      assert.equal(badToken.status, 401);
+      assert.equal(hasAnyCorsHeader(badToken.headers), false);
+
+      // 3. Invalid Host -> 403 on both GET / and POST /api/rpc
+      const badHostGet = await sendRequest({
+        port: handle.port,
+        method: "GET",
+        reqPath: "/",
+        headers: { Host: `evil.com:${handle.port}` }
+      });
+      assert.equal(badHostGet.status, 403);
+
+      const badHostRpc = await sendRequest({
+        port: handle.port,
+        method: "POST",
+        reqPath: "/api/rpc",
+        headers: {
+          Host: `evil.com:${handle.port}`,
+          "Content-Type": "application/json",
+          "X-GTV-Token": handle.token
+        },
+        body: validBody
+      });
+      assert.equal(badHostRpc.status, 403);
+
+      // 4. Cross-origin Origin -> 403
+      const badOrigin = await sendRequest({
+        port: handle.port,
+        method: "POST",
+        reqPath: "/api/rpc",
+        headers: {
+          Origin: "https://evil.com",
+          "Content-Type": "application/json",
+          "X-GTV-Token": handle.token
+        },
+        body: validBody
+      });
+      assert.equal(badOrigin.status, 403);
+
+      // 5. Wrong Content-Type -> 415
+      const badCt = await sendRequest({
+        port: handle.port,
+        method: "POST",
+        reqPath: "/api/rpc",
+        headers: {
+          "Content-Type": "text/plain",
+          "X-GTV-Token": handle.token
+        },
+        body: validBody
+      });
+      assert.equal(badCt.status, 415);
+
+      // 6. OPTIONS and GET on /api/rpc -> 405 & no CORS
+      const optRes = await sendRequest({ port: handle.port, method: "OPTIONS", reqPath: "/api/rpc" });
+      assert.equal(optRes.status, 405);
+      assert.equal(hasAnyCorsHeader(optRes.headers), false);
+
+      const getRpcRes = await sendRequest({ port: handle.port, method: "GET", reqPath: "/api/rpc" });
+      assert.equal(getRpcRes.status, 405);
+      assert.equal(hasAnyCorsHeader(getRpcRes.headers), false);
+
+      // 7. Valid GET / -> 200 HTML with strict CSP
+      const pageRes = await sendRequest({ port: handle.port, method: "GET", reqPath: "/" });
+      assert.equal(pageRes.status, 200);
+      assert.match(String(pageRes.headers["content-type"]), /text\/html/i);
+      assert.match(String(pageRes.headers["content-security-policy"]), /frame-ancestors 'none'/);
+      assert.equal(hasAnyCorsHeader(pageRes.headers), false);
+
+      // 8. Valid POST /api/rpc (app_get_state) -> 200 structured data
+      const okRpc = await sendRequest({
+        port: handle.port,
+        method: "POST",
+        reqPath: "/api/rpc",
+        headers: {
+          Origin: handle.origin,
+          "Content-Type": "application/json",
+          "X-GTV-Token": handle.token
+        },
+        body: validBody
+      });
+      assert.equal(okRpc.status, 200);
+      assert.equal(hasAnyCorsHeader(okRpc.headers), false);
+      const parsed = JSON.parse(okRpc.text);
+      assert.equal(parsed.ok, true);
+      assert.equal(parsed.data.local.isGitRepo, true);
+
+      // 9. Invalid app_local_graph_op revision -> 400
+      const invalidSchema = await sendRequest({
+        port: handle.port,
+        method: "POST",
+        reqPath: "/api/rpc",
+        headers: {
+          Origin: handle.origin,
+          "Content-Type": "application/json",
+          "X-GTV-Token": handle.token
+        },
+        body: JSON.stringify({
+          command: "app_local_graph_op",
+          args: { op: "details", repositoryId: parsed.data.local.repoId, revision: { oid: SHA1 } }
+        })
+      });
+      assert.equal(invalidSchema.status, 400);
+      assert.equal(JSON.parse(invalidSchema.text).ok, false);
+    } finally {
+      await handle.close();
+      env.cleanup();
+    }
+  });
+});

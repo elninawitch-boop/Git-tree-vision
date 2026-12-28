@@ -475,6 +475,7 @@ const localCanvas = new InteractiveGitCanvas(localCanvasWrap, {
   onOpenNewBranchModal: (startPoint) => {
     openNewBranchModal(startPoint);
   },
+  canAskAiConflict: () => canSendMessage,
   onAskAiConflict: (inProgress: CanvasInProgress) => {
     const files = inProgress.conflictedFiles.join(", ") || "(请在工作区检查冲突状态)";
     if (canSendMessage) {
@@ -482,7 +483,7 @@ const localCanvas = new InteractiveGitCanvas(localCanvasWrap, {
         `我在仓库 ${localState?.resolvedPath || ""} 执行 ${inProgress.kind || "git"} 时遇到了代码冲突，冲突文件：${files}。请帮我查看并解决这些冲突，完成后我再点击「继续完成」。`
       );
     } else {
-      showToast(`请先在编辑器解决冲突文件：${files}，再点「继续完成」`, true);
+      showToast("当前独立网页模式未连接 AI 对话，请在终端或编辑器中解决冲突后点击「继续完成」。", true);
     }
   },
   onShowBranchMenu: (branchName, clientX, clientY) => {

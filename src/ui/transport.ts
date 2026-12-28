@@ -1,5 +1,6 @@
 import { App, applyDocumentTheme, applyHostFonts } from "@modelcontextprotocol/ext-apps";
 import { z } from "zod";
+import { extractStandaloneTokenFromHash, resolveSafeHttpRpcEndpoint } from "./transport-helpers";
 
 export type WorkbenchHostKind = "mcp-app" | "vscode-webview" | "http-standalone";
 
@@ -253,12 +254,21 @@ export class VsCodeWebviewTransport implements Transport {
 export class HttpStandaloneTransport implements Transport {
   readonly kind: WorkbenchHostKind = "http-standalone";
   private readonly endpoint: string;
+  private readonly token?: string;
 
-  constructor(endpoint = "/api/rpc") {
+  constructor(endpoint = "/api/rpc", token?: string) {
     this.endpoint = endpoint;
+    this.token = token ?? (typeof window !== "undefined" ? extractStandaloneTokenFromHash(window.location.hash) : undefined);
   }
 
   async connect(_callbacks: TransportConnectCallbacks): Promise<TransportConnectResult> {
+    if (typeof window !== "undefined" && extractStandaloneTokenFromHash(window.location.hash)) {
+      try {
+        window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+      } catch {
+        // ignore history API restriction
+      }
+    }
     const prefersLight =
       typeof window.matchMedia === "function" &&
       window.matchMedia("(prefers-color-scheme: light)").matches;
@@ -276,9 +286,11 @@ export class HttpStandaloneTransport implements Transport {
   }
 
   async invoke<T = any>(command: string, args: Record<string, unknown> = {}): Promise<T> {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (this.token) headers["X-GTV-Token"] = this.token;
     const res = await fetch(this.endpoint, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify({ command, args })
     });
     const json = await res.json().catch(() => null);
@@ -330,8 +342,13 @@ export function createTransport(): Transport {
   }
 
   const params = new URLSearchParams(window.location.search);
-  if (win.__GIT_WORKBENCH_STANDALONE__ || params.get("transport") === "http") {
-    return new HttpStandaloneTransport(win.__GIT_WORKBENCH_RPC_URL__ || params.get("rpc") || "/api/rpc");
+  const isHttpPage = window.location.protocol === "http:" || window.location.protocol === "https:";
+  if (win.__GIT_WORKBENCH_STANDALONE__ || (isHttpPage && params.get("transport") === "http")) {
+    const safeEndpoint = resolveSafeHttpRpcEndpoint(
+      win.__GIT_WORKBENCH_RPC_URL__ || params.get("rpc"),
+      window.location.protocol
+    );
+    return new HttpStandaloneTransport(safeEndpoint);
   }
 
   return new McpAppTransport();

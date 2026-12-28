@@ -6,6 +6,10 @@ import { fileURLToPath } from "node:url";
 
 import { renderBranchPillHtml, escapeHtml } from "../.tmp-test/render-helpers.mjs";
 import { layoutCanvasGraph } from "../.tmp-test/canvas-layout.mjs";
+import {
+  extractStandaloneTokenFromHash,
+  resolveSafeHttpRpcEndpoint
+} from "../.tmp-test/transport-helpers.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
@@ -39,7 +43,8 @@ describe("Core & UI host decoupling", () => {
     "src/ui/app.ts",
     "src/ui/canvas.ts",
     "src/ui/canvas-layout.ts",
-    "src/ui/render-helpers.ts"
+    "src/ui/render-helpers.ts",
+    "src/ui/transport-helpers.ts"
   ];
 
   for (const relPath of decoupledFiles) {
@@ -336,5 +341,24 @@ describe("Graph description lane dot indicator", () => {
     assert.match(dotBlock[1], /height:\s*8px/);
     assert.match(headDotBlock[1], /width:\s*8px/);
     assert.match(headDotBlock[1], /height:\s*8px/);
+  });
+});
+
+describe("Task 2.1 standalone HTTP transport helpers", () => {
+  it("extracts standalone token from URL hash fragment", () => {
+    assert.equal(extractStandaloneTokenFromHash("#token=abc123"), "abc123");
+    assert.equal(extractStandaloneTokenFromHash("#foo=1&token=xyz789"), "xyz789");
+    assert.equal(extractStandaloneTokenFromHash(""), undefined);
+    assert.equal(extractStandaloneTokenFromHash("#token=   "), undefined);
+  });
+
+  it("allows only same-origin relative RPC endpoints on http/https", () => {
+    assert.equal(resolveSafeHttpRpcEndpoint("/api/rpc", "http:"), "/api/rpc");
+    assert.equal(resolveSafeHttpRpcEndpoint("/custom/rpc", "https:"), "/custom/rpc");
+    assert.equal(resolveSafeHttpRpcEndpoint("https://evil.com/rpc", "http:"), "/api/rpc");
+    assert.equal(resolveSafeHttpRpcEndpoint("//evil.com/rpc", "http:"), "/api/rpc");
+    assert.equal(resolveSafeHttpRpcEndpoint("/api\\evil", "http:"), "/api/rpc");
+    assert.equal(resolveSafeHttpRpcEndpoint("/custom/rpc", "file:"), "/api/rpc");
+    assert.equal(resolveSafeHttpRpcEndpoint(undefined, "http:"), "/api/rpc");
   });
 });

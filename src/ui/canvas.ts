@@ -45,6 +45,7 @@ export interface CanvasCallbacks {
   onExecuteAction: (payload: CanvasActionPayload) => Promise<void>;
   onOpenNewBranchModal: (startPoint?: string) => void;
   onAskAiConflict: (inProgress: CanvasInProgress) => void;
+  canAskAiConflict?: () => boolean;
   onShowBranchMenu: (branchName: string, clientX: number, clientY: number) => void;
   onOpenModal: (html: string, bind: (modalEl: HTMLElement, close: () => void) => void) => void;
   onShowToast: (msg: string, isError?: boolean) => void;
@@ -386,7 +387,11 @@ export class InteractiveGitCanvas {
                 <div class="ic-conflict-actions">
                   <button type="button" class="wb-btn wb-btn-danger wb-btn-xs spring-btn" id="ic-conflict-abort">中止恢复 (--abort)</button>
                   <button type="button" class="wb-btn wb-btn-secondary wb-btn-xs spring-btn" id="ic-conflict-continue">继续完成 (--continue)</button>
-                  <button type="button" class="wb-btn wb-btn-xs spring-btn" id="ic-conflict-ai">让 AI 帮我解冲突</button>
+                  ${
+                    !this.callbacks.canAskAiConflict || this.callbacks.canAskAiConflict()
+                      ? `<button type="button" class="wb-btn wb-btn-xs spring-btn" id="ic-conflict-ai">让 AI 帮我解冲突</button>`
+                      : ""
+                  }
                 </div>
               </div>`
             : ""

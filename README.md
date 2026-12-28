@@ -44,7 +44,7 @@ src/ui/app.ts             Workbench shell, branch controls, Commit/Push/Browse m
 src/ui/canvas.ts          Interactive DAG canvas, edge auto-scroll, preview modals
 ```
 
-`src/ui/app.ts` and `src/ui/canvas.ts` call `transport.invoke(...)` instead of importing `@modelcontextprotocol/ext-apps` directly. `VsCodeWebviewTransport` and `HttpStandaloneTransport` are prepared transport adapters in `src/ui/transport.ts`; a VS Code extension host and standalone HTTP server are not yet included in this repository.
+`src/ui/app.ts` and `src/ui/canvas.ts` call `transport.invoke(...)` instead of importing `@modelcontextprotocol/ext-apps` directly. `dist/cli.mjs` (`npm run web` / `node dist/cli.mjs`) now provides the standalone local HTTP server via `HttpStandaloneTransport`; `VsCodeWebviewTransport` is a prepared adapter without a VS Code extension host in this repository yet.
 
 ## Limits
 
@@ -73,6 +73,26 @@ Prebuilt `dist/server.mjs` and `dist/app.html` are included in the repository. T
    Copy-Item "E:\Git-tree-vision\dist\*" "$env:USERPROFILE\.gemini\config\plugins\git-graph\dist\" -Force
    ```
 3. Open **Git Graph** from the right auxiliary pane (`+` menu) or the left **Plugins** sidebar, or ask the agent to call `open_git_graph`.
+
+## Standalone local web mode
+
+You can run Git Tree Vision directly in a local browser without Antigravity:
+
+```bash
+npm run web
+# or
+node dist/cli.mjs [repo-path] [--port=0] [--no-open]
+```
+
+Security controls enforced unconditionally on the local HTTP server (`src/server-http.ts`):
+
+- Binds strictly to `127.0.0.1` (default port `0`, auto-assigned).
+- Strict `Host` (`127.0.0.1:<port>` / `localhost:<port>`) and `Origin` checks (`403`).
+- `POST` + `Content-Type: application/json` only on `/api/rpc` (`405` / `415`).
+- Per-launch random token passed via the URL `#fragment` (stripped from the address bar on connect) and verified via `X-GTV-Token` with `crypto.timingSafeEqual` (`401`).
+- No `Access-Control-Allow-*` headers emitted on any response; strict CSP with `frame-ancestors 'none'`.
+
+Differences vs MCP App mode: host-only actions ("Attach commit to chat", "Ask AI", "Open file in editor") are hidden in standalone browser mode.
 
 ## Local development
 
