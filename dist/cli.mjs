@@ -20486,13 +20486,14 @@ var LocalGitBackend = class {
   async #getRefs(repository, signal) {
     const result = await this.#run(
       repository.path,
-      ["for-each-ref", "--format=%(refname)%09%(objectname)%09%(objecttype)", "refs/heads", "refs/remotes", "refs/tags"],
+      ["for-each-ref", "--format=%(refname)%09%(objectname)%09%(*objectname)%09%(objecttype)", "refs/heads", "refs/remotes", "refs/tags"],
       { signal }
     );
     const refs = [];
     for (const line of result.stdout.split("\n")) {
       if (!line) continue;
-      const [name, target] = line.split("	");
+      const [name, objectName, peeledTarget] = line.split("	");
+      const target = peeledTarget || objectName;
       if (!name || !target) continue;
       refs.push({
         name,
@@ -20860,13 +20861,13 @@ async function buildLocalCanvasData(ctx, repoRoot, limit = 26) {
     ctx.runGit(repoRoot, ["for-each-ref", "--format=%(refname:short)%09%(objectname)", "refs/remotes"], {
       allowFailure: true
     }),
-    ctx.runGit(repoRoot, ["for-each-ref", "--format=%(refname:short)%09%(objectname)", "refs/tags"], {
+    ctx.runGit(repoRoot, ["for-each-ref", "--format=%(refname:short)%09%(objectname)%09%(*objectname)", "refs/tags"], {
       allowFailure: true
     })
   ]);
   const parseFullRefs = (stdout, skipRemoteHead = false) => stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((line) => {
-    const [name, sha] = line.split("	");
-    return { name: name || "", sha: sha || "" };
+    const [name, objectName, peeledSha] = line.split("	");
+    return { name: name || "", sha: peeledSha || objectName || "" };
   }).filter((r) => r.name && r.sha && (!skipRemoteHead || !r.name.endsWith("/HEAD") && r.name.includes("/")));
   const undoStack = ctx.getState().canvasUndoMap[inspection.repoId] ?? [];
   return {

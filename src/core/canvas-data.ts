@@ -59,7 +59,7 @@ export async function buildLocalCanvasData(
     ctx.runGit(repoRoot, ["for-each-ref", "--format=%(refname:short)%09%(objectname)", "refs/remotes"], {
       allowFailure: true
     }),
-    ctx.runGit(repoRoot, ["for-each-ref", "--format=%(refname:short)%09%(objectname)", "refs/tags"], {
+    ctx.runGit(repoRoot, ["for-each-ref", "--format=%(refname:short)%09%(objectname)%09%(*objectname)", "refs/tags"], {
       allowFailure: true
     })
   ]);
@@ -70,8 +70,8 @@ export async function buildLocalCanvasData(
       .map((l) => l.trim())
       .filter(Boolean)
       .map((line) => {
-        const [name, sha] = line.split("\t");
-        return { name: name || "", sha: sha || "" };
+        const [name, objectName, peeledSha] = line.split("\t");
+        return { name: name || "", sha: peeledSha || objectName || "" };
       })
       .filter((r) => r.name && r.sha && (!skipRemoteHead || (!r.name.endsWith("/HEAD") && r.name.includes("/"))));
 

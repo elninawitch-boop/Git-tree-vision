@@ -680,13 +680,15 @@ export class LocalGitBackend implements GitGraphBackend {
   async #getRefs(repository: ResolvedRepository, signal?: AbortSignal): Promise<GitGraphRef[]> {
     const result = await this.#run(
       repository.path,
-      ["for-each-ref", "--format=%(refname)%09%(objectname)%09%(objecttype)", "refs/heads", "refs/remotes", "refs/tags"],
+      ["for-each-ref", "--format=%(refname)%09%(objectname)%09%(*objectname)%09%(objecttype)", "refs/heads", "refs/remotes", "refs/tags"],
       { signal }
     );
     const refs: GitGraphRef[] = [];
     for (const line of result.stdout.split("\n")) {
       if (!line) continue;
-      const [name, target] = line.split("\t");
+      const [name, objectName, peeledTarget] = line.split("\t");
+      // Annotated tags have their own tag-object SHA in %(objectname); use %(*objectname) to match the commit row.
+      const target = peeledTarget || objectName;
       if (!name || !target) continue;
       refs.push({
         name,
