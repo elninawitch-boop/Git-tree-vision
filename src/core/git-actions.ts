@@ -63,6 +63,8 @@ import {
   LOCAL_GRAPH_OP_NAMES,
   REMOTE_GITHUB_OP_NAMES,
   type CanvasUndoEntry,
+  type CanvasWindowMeta,
+  type CanvasWindowOptions,
   type CommitSearchFilter,
   type CommitSearchResponse,
   type CommitSearchResultItem,
@@ -124,6 +126,8 @@ export {
   recordSharedDataDir,
   runGit,
   type CanvasUndoEntry,
+  type CanvasWindowMeta,
+  type CanvasWindowOptions,
   type CommitSearchFilter,
   type CommitSearchResponse,
   type CommitSearchResultItem,
@@ -601,8 +605,11 @@ export class GitWorkbenchEngine {
     return buildLocalRichDiff(repoPath, runGit, base, head);
   }
 
-  private buildLocalCanvasData(repoRoot: string, limit = 26): Promise<any> {
-    return buildLocalCanvasData(this.ctx, repoRoot, limit);
+  private buildLocalCanvasData(
+    repoRoot: string,
+    optionsOrLimit?: number | CanvasWindowOptions
+  ): Promise<any> {
+    return buildLocalCanvasData(this.ctx, repoRoot, optionsOrLimit);
   }
 
   private buildWorkingTreeStatus(repoRoot: string): Promise<WorkingTreeStatusSnapshot> {
@@ -657,7 +664,12 @@ export class GitWorkbenchEngine {
       case "canvas_data": {
         const repoPath = this.state.repoIdMap[args.repositoryId] || args.repoPath?.trim();
         if (!repoPath) throw new Error("未注册的本地仓库 ID");
-        result = await this.buildLocalCanvasData(repoPath, args.limit ?? 26);
+        const windowOpt = args.window
+          ? { ...args.window, ...(args.limit !== undefined ? { limit: args.limit } : {}) }
+          : args.limit !== undefined
+            ? { limit: args.limit }
+            : undefined;
+        result = await this.buildLocalCanvasData(repoPath, windowOpt);
         break;
       }
       case "status_files": {

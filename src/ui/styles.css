@@ -1453,6 +1453,58 @@ web-git-graph {
   right: -12px;
 }
 
+.ic-node-handle.expand-ancestors {
+  top: 50%;
+  left: -24px;
+  transform: translateY(-50%);
+  opacity: 0.92;
+  font-weight: 700;
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), border-color 160ms, color 160ms;
+}
+
+.ic-node-anchor:hover .ic-node-handle.expand-ancestors,
+.ic-node-anchor.is-selected .ic-node-handle.expand-ancestors {
+  transform: translateY(-50%);
+}
+
+.ic-node-handle.expand-ancestors:hover {
+  transform: translateY(-50%) scale(1.12);
+}
+
+.ic-oow-list {
+  display: grid;
+  gap: 6px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.ic-oow-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--wb-border);
+  border-radius: 7px;
+  background: var(--wb-raised);
+}
+
+.ic-oow-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.ic-oow-name {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 240px;
+}
+
 .ic-caption {
   position: absolute;
   top: 20px;

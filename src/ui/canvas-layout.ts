@@ -1,3 +1,5 @@
+import type { CanvasWindowMeta } from "../core/types";
+
 export interface CanvasCommit {
   oid: string;
   parents: string[];
@@ -6,11 +8,15 @@ export interface CanvasCommit {
   authoredAt: string;
   committedAt: string;
   subject: string;
+  hasHiddenAncestors?: boolean;
+  oldestBoundary?: boolean;
+  missingParents?: string[];
 }
 
 export interface CanvasRef {
   name: string;
   sha: string;
+  inWindow?: boolean;
 }
 
 export interface CanvasInProgress {
@@ -38,6 +44,7 @@ export interface CanvasData {
   tags: CanvasRef[];
   inProgress: CanvasInProgress;
   undoTop: CanvasUndoTop | null;
+  windowMeta?: CanvasWindowMeta;
 }
 
 export interface PositionedNode {
@@ -111,13 +118,23 @@ export function layoutCanvasGraph(data: CanvasData): {
     colMap.set(c.oid, maxParentCol + 1);
   }
 
-  // Primary spine (lane 0): prefer main/master, fallback to current HEAD first-parent chain
+  // Primary spine (lane 0): prefer anchored commit when explicitly re-anchored,
+  // otherwise main/master -> current branch -> any in-window branch.
+  const inWindowLocalBranches = data.localBranches.filter((b) => byOid.has(b.sha));
   const spineBranch =
-    data.localBranches.find((b) => b.name === "main" || b.name === "master") ||
-    data.localBranches.find((b) => b.name === data.currentBranch) ||
-    data.localBranches[0];
+    inWindowLocalBranches.find((b) => b.name === "main" || b.name === "master") ||
+    inWindowLocalBranches.find((b) => b.name === data.currentBranch) ||
+    inWindowLocalBranches[0];
   const primarySpine = new Set<string>();
-  let cursorOid: string | undefined = spineBranch?.sha || data.headSha || ordered[ordered.length - 1]?.oid;
+  const anchoredStart =
+    data.windowMeta?.isAnchored && data.windowMeta.anchorOid && byOid.has(data.windowMeta.anchorOid)
+      ? data.windowMeta.anchorOid
+      : undefined;
+  let cursorOid: string | undefined =
+    anchoredStart ||
+    spineBranch?.sha ||
+    (data.headSha && byOid.has(data.headSha) ? data.headSha : undefined) ||
+    ordered[ordered.length - 1]?.oid;
   while (cursorOid && byOid.has(cursorOid) && !primarySpine.has(cursorOid)) {
     primarySpine.add(cursorOid);
     cursorOid = byOid.get(cursorOid)?.parents[0];
@@ -338,5 +355,62 @@ export function layoutCanvasGraph(data: CanvasData): {
     width: Math.max(540, PAD_X + maxCol * COL_GAP + PAD_RIGHT),
     height: Math.max(300, PAD_TOP + maxLane * LANE_GAP + PAD_BOTTOM),
     nodeMap
+  };
+}
+
+/**
+ * Pure OID-deduplicated merge of an expanded ancestor window into the current canvas window.
+ * Recomputes boundary metadata (`hasHiddenAncestors`, `oldestBoundary`, `missingParents`),
+ * ref `inWindow` flags, and `windowMeta` counts.
+ */
+export function mergeCanvasWindowData(existing: CanvasData, incoming: CanvasData): CanvasData {
+  const mergedMap = new Map<string, CanvasCommit>();
+  for (const c of existing.commits || []) {
+    if (c.oid && !mergedMap.has(c.oid)) mergedMap.set(c.oid, c);
+  }
+  for (const c of incoming.commits || []) {
+    if (c.oid && !mergedMap.has(c.oid)) mergedMap.set(c.oid, c);
+  }
+
+  const commits: CanvasCommit[] = [...mergedMap.values()].map((c) => {
+    const missingParents = c.parents.filter((p) => !mergedMap.has(p));
+    const hasHiddenAncestors = missingParents.length > 0;
+    const oldestBoundary = hasHiddenAncestors && missingParents.length === c.parents.length;
+    return {
+      ...c,
+      hasHiddenAncestors,
+      oldestBoundary,
+      missingParents
+    };
+  });
+
+  const annotateRefs = (refs: CanvasRef[] | undefined): CanvasRef[] =>
+    (refs || []).map((r) => ({ ...r, inWindow: mergedMap.has(r.sha) }));
+
+  const localBranches = annotateRefs(incoming.localBranches ?? existing.localBranches);
+  const remoteBranches = annotateRefs(incoming.remoteBranches ?? existing.remoteBranches);
+  const tags = annotateRefs(incoming.tags ?? existing.tags);
+
+  const baseMeta = existing.windowMeta ?? incoming.windowMeta;
+  const windowMeta: CanvasWindowMeta | undefined = baseMeta
+    ? {
+        ...baseMeta,
+        mode: "window",
+        loadedCount: commits.length,
+        totalLocalBranches: localBranches.length,
+        outOfWindowLocalCount: localBranches.filter((b) => !b.inWindow).length,
+        outOfWindowRemoteCount: remoteBranches.filter((r) => !r.inWindow).length
+      }
+    : undefined;
+
+  return {
+    ...existing,
+    localBranches,
+    remoteBranches,
+    tags,
+    commits,
+    inProgress: incoming.inProgress ?? existing.inProgress,
+    undoTop: incoming.undoTop ?? existing.undoTop,
+    ...(windowMeta ? { windowMeta } : {})
   };
 }

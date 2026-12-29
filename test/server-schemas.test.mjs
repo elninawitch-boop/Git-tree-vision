@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 
 import {
+  canvasWindowSchema,
   commitSearchFilterSchema,
   gitActionInputSchema,
   gitGraphHistoryQuerySchema,
@@ -194,5 +195,32 @@ describe("Task 1.5 MCP Zod schemas", () => {
     );
     assert.equal(commitSearchFilterSchema.safeParse({ limit: 201 }).success, false);
     assert.equal(commitSearchFilterSchema.safeParse({ unknown: true }).success, false);
+  });
+
+  it("validates Task 3.1 canvasWindowSchema on localGraphOpInputSchema strictly", () => {
+    assert.equal(
+      canvasWindowSchema.safeParse({
+        mode: "window",
+        anchorOid: SHA1,
+        mainCount: 40,
+        branchTips: 8,
+        branchCommitDepth: 6
+      }).success,
+      true
+    );
+    assert.equal(
+      localSchema.safeParse({
+        op: "canvas_data",
+        repositoryId: "repo_1",
+        window: { mode: "window", anchorOid: SHA1.slice(0, 7), mainCount: 8, branchTips: 0, branchCommitDepth: 1 }
+      }).success,
+      true
+    );
+    assert.equal(canvasWindowSchema.safeParse({ mainCount: 81 }).success, false);
+    assert.equal(canvasWindowSchema.safeParse({ mainCount: 7 }).success, false);
+    assert.equal(canvasWindowSchema.safeParse({ branchTips: 21 }).success, false);
+    assert.equal(canvasWindowSchema.safeParse({ branchCommitDepth: 13 }).success, false);
+    assert.equal(canvasWindowSchema.safeParse({ anchorOid: "--bad" }).success, false);
+    assert.equal(canvasWindowSchema.safeParse({ unknown: true }).success, false);
   });
 });

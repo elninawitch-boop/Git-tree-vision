@@ -393,7 +393,7 @@ async function openSystemTerminal(copyCommand?: string): Promise<void> {
 async function loadLocalCanvasData(): Promise<void> {
   if (!localState?.isGitRepo || !localState?.repoId) return;
   try {
-    await localCanvas.loadFromTransport(transport, localState.repoId, localState.resolvedPath, 26);
+    await localCanvas.loadFromTransport(transport, localState.repoId, localState.resolvedPath);
   } catch (err: any) {
     showToast(err?.message || String(err), true);
   }

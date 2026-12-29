@@ -22244,30 +22244,14 @@ async function dispatchMutatingAction(ctx, args) {
 }
 
 // src/core/canvas-data.ts
-async function buildLocalCanvasData(ctx, repoRoot, limit = 26) {
-  const inspection = await ctx.inspectLocalPath(repoRoot);
-  if (!inspection.isGitRepo || !inspection.repoId) {
-    throw new Error(`\u76EE\u6807\u76EE\u5F55\u4E0D\u662F Git \u4ED3\u5E93: ${repoRoot}`);
-  }
-  const maxCount = Math.max(8, Math.min(45, limit));
-  const [logRes, inProgress] = await Promise.all([
-    inspection.headSha || inspection.localBranches?.length || inspection.remoteBranches?.length ? ctx.runGit(
-      repoRoot,
-      [
-        "log",
-        "--topo-order",
-        `--max-count=${maxCount}`,
-        "--format=%H%x09%P%x09%an%x09%ae%x09%aI%x09%cI%x09%s",
-        "--branches",
-        "--remotes",
-        "--tags",
-        ...inspection.headSha ? [inspection.headSha] : []
-      ],
-      { allowFailure: false }
-    ) : Promise.resolve({ code: 0, stdout: "", stderr: "" }),
-    ctx.detectInProgressGitOp(repoRoot)
-  ]);
-  const commits = logRes.code === 0 ? logRes.stdout.split(/\r?\n/).filter(Boolean).map((line) => {
+var ANCHOR_OID_RE = /^[0-9a-fA-F]{7,64}$/;
+var LOG_FORMAT = "--format=%H%x09%P%x09%an%x09%ae%x09%aI%x09%cI%x09%s";
+function clampInt(value, min, max) {
+  return Math.max(min, Math.min(max, Math.round(value)));
+}
+function parseLogCommits(stdout) {
+  if (!stdout) return [];
+  return stdout.split(/\r?\n/).filter(Boolean).map((line) => {
     const [oid2, parentsRaw, authorName, authorEmail, authoredAt, committedAt, ...subjParts] = line.split("	");
     return {
       oid: oid2 || "",
@@ -22278,22 +22262,227 @@ async function buildLocalCanvasData(ctx, repoRoot, limit = 26) {
       committedAt: committedAt || "",
       subject: subjParts.join("	") || "(\u65E0\u63D0\u4EA4\u8BF4\u660E)"
     };
-  }).filter((c) => c.oid) : [];
-  const [headsFullRes, remotesFullRes, tagsFullRes] = await Promise.all([
-    ctx.runGit(repoRoot, ["for-each-ref", "--format=%(refname:short)%09%(objectname)", "refs/heads"], {
-      allowFailure: true
-    }),
-    ctx.runGit(repoRoot, ["for-each-ref", "--format=%(refname:short)%09%(objectname)", "refs/remotes"], {
-      allowFailure: true
-    }),
-    ctx.runGit(repoRoot, ["for-each-ref", "--format=%(refname:short)%09%(objectname)%09%(*objectname)", "refs/tags"], {
-      allowFailure: true
-    })
-  ]);
-  const parseFullRefs = (stdout, skipRemoteHead = false) => stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((line) => {
+  }).filter((c) => c.oid);
+}
+function parseBranchRefs(stdout, skipRemoteHead = false) {
+  if (!stdout) return [];
+  return stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((line) => {
+    const [name, sha, tsRaw, upstream] = line.split("	");
+    return {
+      name: name || "",
+      sha: sha || "",
+      committerTs: Number(tsRaw) || 0,
+      ...upstream ? { upstream } : {}
+    };
+  }).filter((r) => r.name && r.sha && (!skipRemoteHead || !r.name.endsWith("/HEAD") && r.name.includes("/")));
+}
+function parseTagRefs(stdout) {
+  if (!stdout) return [];
+  return stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((line) => {
     const [name, objectName, peeledSha] = line.split("	");
     return { name: name || "", sha: peeledSha || objectName || "" };
-  }).filter((r) => r.name && r.sha && (!skipRemoteHead || !r.name.endsWith("/HEAD") && r.name.includes("/")));
+  }).filter((r) => r.name && r.sha);
+}
+async function buildLocalCanvasData(ctx, repoRoot, optionsOrLimit) {
+  const opts = typeof optionsOrLimit === "number" ? { limit: optionsOrLimit } : optionsOrLimit ?? {};
+  const mainCount = clampInt(opts.mainCount ?? opts.limit ?? 40, 8, 80);
+  const rawAnchor = opts.anchorOid?.trim() || "";
+  const branchTips = clampInt(
+    opts.branchTips !== void 0 ? opts.branchTips : rawAnchor ? 4 : 8,
+    0,
+    20
+  );
+  const branchCommitDepth = clampInt(opts.branchCommitDepth ?? 6, 1, 12);
+  const inspection = await ctx.inspectLocalPath(repoRoot);
+  if (!inspection.isGitRepo || !inspection.repoId) {
+    throw new Error(`\u76EE\u6807\u76EE\u5F55\u4E0D\u662F Git \u4ED3\u5E93: ${repoRoot}`);
+  }
+  let resolvedAnchorOid = "";
+  if (rawAnchor) {
+    if (!ANCHOR_OID_RE.test(rawAnchor)) {
+      throw new Error("\u65E0\u6548\u7684\u951A\u70B9\u63D0\u4EA4 SHA");
+    }
+    const anchorRes = await ctx.runGit(
+      repoRoot,
+      ["--no-optional-locks", "rev-parse", "--verify", "--quiet", `${rawAnchor}^{commit}`],
+      { allowFailure: true }
+    );
+    if (anchorRes.code !== 0 || !anchorRes.stdout.trim()) {
+      throw new Error(`\u627E\u4E0D\u5230\u6307\u5B9A\u7684\u951A\u70B9\u63D0\u4EA4: ${rawAnchor}`);
+    }
+    resolvedAnchorOid = anchorRes.stdout.trim();
+  }
+  const [inProgress, headsFullRes, remotesFullRes, tagsFullRes] = await Promise.all([
+    ctx.detectInProgressGitOp(repoRoot),
+    ctx.runGit(
+      repoRoot,
+      [
+        "--no-optional-locks",
+        "for-each-ref",
+        "--sort=-committerdate",
+        "--format=%(refname:short)%09%(objectname)%09%(committerdate:unix)%09%(upstream:short)",
+        "refs/heads"
+      ],
+      { allowFailure: true }
+    ),
+    ctx.runGit(
+      repoRoot,
+      [
+        "--no-optional-locks",
+        "for-each-ref",
+        "--sort=-committerdate",
+        "--format=%(refname:short)%09%(objectname)%09%(committerdate:unix)",
+        "refs/remotes"
+      ],
+      { allowFailure: true }
+    ),
+    ctx.runGit(
+      repoRoot,
+      [
+        "--no-optional-locks",
+        "for-each-ref",
+        "--format=%(refname:short)%09%(objectname)%09%(*objectname)",
+        "refs/tags"
+      ],
+      { allowFailure: true }
+    )
+  ]);
+  const localRefs = parseBranchRefs(headsFullRes.stdout);
+  const remoteRefs = parseBranchRefs(remotesFullRes.stdout, true);
+  const tagRefs = parseTagRefs(tagsFullRes.stdout);
+  const spineAnchor = resolvedAnchorOid || inspection.headSha || localRefs[0]?.sha || "";
+  const commitMap = /* @__PURE__ */ new Map();
+  let spineCommits = [];
+  if (spineAnchor) {
+    const spineRes = await ctx.runGit(
+      repoRoot,
+      [
+        "--no-optional-locks",
+        "log",
+        "--first-parent",
+        `--max-count=${mainCount}`,
+        LOG_FORMAT,
+        spineAnchor,
+        "--"
+      ],
+      { allowFailure: true }
+    );
+    if (spineRes.code === 0) {
+      spineCommits = parseLogCommits(spineRes.stdout);
+      for (const c of spineCommits) {
+        if (!commitMap.has(c.oid)) commitMap.set(c.oid, c);
+      }
+    }
+    if (branchTips > 0) {
+      const unmergedRes = await ctx.runGit(
+        repoRoot,
+        [
+          "--no-optional-locks",
+          "for-each-ref",
+          "--no-merged",
+          spineAnchor,
+          "--format=%(refname:short)",
+          "refs/heads",
+          "refs/remotes"
+        ],
+        { allowFailure: true }
+      );
+      const unmergedNames = new Set(
+        unmergedRes.code === 0 ? unmergedRes.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) : []
+      );
+      const candidates = [];
+      for (const b of localRefs) {
+        if (commitMap.has(b.sha) || !unmergedNames.has(b.name)) continue;
+        let tier = 3;
+        if (!inspection.detachedHead && b.name === inspection.currentBranch) tier = 0;
+        else if (b.name === "main" || b.name === "master") tier = 1;
+        else if (b.upstream) tier = 2;
+        candidates.push({ tier, committerTs: b.committerTs, name: b.name, sha: b.sha });
+      }
+      for (const r of remoteRefs) {
+        if (commitMap.has(r.sha) || !unmergedNames.has(r.name)) continue;
+        candidates.push({ tier: 4, committerTs: r.committerTs, name: r.name, sha: r.sha });
+      }
+      candidates.sort((a, b) => {
+        if (a.tier !== b.tier) return a.tier - b.tier;
+        if (a.committerTs !== b.committerTs) return b.committerTs - a.committerTs;
+        return a.name.localeCompare(b.name);
+      });
+      const seenShas = /* @__PURE__ */ new Set();
+      const selectedTips = [];
+      for (const cand of candidates) {
+        if (seenShas.has(cand.sha)) continue;
+        seenShas.add(cand.sha);
+        selectedTips.push(cand.sha);
+        if (selectedTips.length >= branchTips) break;
+      }
+      if (selectedTips.length > 0) {
+        const sideResults = await Promise.all(
+          selectedTips.map(
+            (tipSha) => ctx.runGit(
+              repoRoot,
+              [
+                "--no-optional-locks",
+                "log",
+                "--topo-order",
+                `--max-count=${branchCommitDepth}`,
+                LOG_FORMAT,
+                tipSha,
+                "--not",
+                spineAnchor,
+                "--"
+              ],
+              { allowFailure: true }
+            )
+          )
+        );
+        for (const sideRes of sideResults) {
+          if (sideRes.code !== 0) continue;
+          for (const c of parseLogCommits(sideRes.stdout)) {
+            if (!commitMap.has(c.oid)) commitMap.set(c.oid, c);
+          }
+        }
+      }
+    }
+  }
+  const oldestSpineOid = spineCommits.length > 0 ? spineCommits[spineCommits.length - 1].oid : "";
+  const commits = [...commitMap.values()].map((c) => {
+    const missingParents = c.parents.filter((p) => !commitMap.has(p));
+    const hasHiddenAncestors = missingParents.length > 0;
+    const oldestBoundary = hasHiddenAncestors && (c.oid === oldestSpineOid || missingParents.length === c.parents.length);
+    return {
+      ...c,
+      hasHiddenAncestors,
+      oldestBoundary,
+      missingParents
+    };
+  });
+  const localBranches = localRefs.map((b) => ({
+    name: b.name,
+    sha: b.sha,
+    inWindow: commitMap.has(b.sha)
+  }));
+  const remoteBranches = remoteRefs.map((r) => ({
+    name: r.name,
+    sha: r.sha,
+    inWindow: commitMap.has(r.sha)
+  }));
+  const tags = tagRefs.map((t) => ({
+    name: t.name,
+    sha: t.sha,
+    inWindow: commitMap.has(t.sha)
+  })).sort((a, b) => Number(b.inWindow) - Number(a.inWindow) || a.name.localeCompare(b.name)).slice(0, 80);
+  const windowMeta = {
+    mode: "window",
+    anchorOid: spineAnchor,
+    isAnchored: Boolean(resolvedAnchorOid),
+    mainCount,
+    branchTips,
+    loadedCount: commits.length,
+    totalLocalBranches: localBranches.length,
+    outOfWindowLocalCount: localBranches.filter((b) => !b.inWindow).length,
+    outOfWindowRemoteCount: remoteBranches.filter((r) => !r.inWindow).length
+  };
   const undoStack = ctx.getState().canvasUndoMap[inspection.repoId] ?? [];
   return {
     repoId: inspection.repoId,
@@ -22304,17 +22493,18 @@ async function buildLocalCanvasData(ctx, repoRoot, limit = 26) {
     headSha: inspection.headSha || "",
     workingTree: inspection.workingTree,
     commits,
-    localBranches: parseFullRefs(headsFullRes.stdout),
-    remoteBranches: parseFullRefs(remotesFullRes.stdout, true),
-    tags: parseFullRefs(tagsFullRes.stdout).slice(0, 40),
+    localBranches,
+    remoteBranches,
+    tags,
     inProgress,
-    undoTop: undoStack[0] ? { id: undoStack[0].id, label: undoStack[0].label, action: undoStack[0].action } : null
+    undoTop: undoStack[0] ? { id: undoStack[0].id, label: undoStack[0].label, action: undoStack[0].action } : null,
+    windowMeta
   };
 }
 
 // src/core/commit-search.ts
 import path4 from "node:path";
-var LOG_FORMAT = "--format=%H%x09%P%x09%an%x09%ae%x09%aI%x09%s%x09%D";
+var LOG_FORMAT2 = "--format=%H%x09%P%x09%an%x09%ae%x09%aI%x09%s%x09%D";
 function validateSearchRef(ref) {
   const trimmed = ref.trim();
   if (!trimmed) return "";
@@ -22349,7 +22539,7 @@ function buildCommitSearchGitArgs(filter) {
     `--max-count=${limit + 1}`,
     "--regexp-ignore-case",
     "--fixed-strings",
-    LOG_FORMAT
+    LOG_FORMAT2
   ];
   const text = filter.text?.trim();
   if (text) {
@@ -22427,7 +22617,7 @@ async function searchLocalCommits(repoRoot, filter, runGit2) {
     if (exactSha && !commits.some((c) => c.oid === exactSha)) {
       const singleRes = await runGit2(
         repoRoot,
-        ["--no-optional-locks", "log", "-1", LOG_FORMAT, exactSha],
+        ["--no-optional-locks", "log", "-1", LOG_FORMAT2, exactSha],
         { allowFailure: true }
       );
       if (singleRes.code === 0) {
@@ -24602,8 +24792,8 @@ var GitWorkbenchEngine = class {
   buildLocalRichDiff(repoPath, base, head) {
     return buildLocalRichDiff(repoPath, runGit, base, head);
   }
-  buildLocalCanvasData(repoRoot, limit = 26) {
-    return buildLocalCanvasData(this.ctx, repoRoot, limit);
+  buildLocalCanvasData(repoRoot, optionsOrLimit) {
+    return buildLocalCanvasData(this.ctx, repoRoot, optionsOrLimit);
   }
   buildWorkingTreeStatus(repoRoot) {
     return buildWorkingTreeStatus(this.ctx, repoRoot);
@@ -24656,7 +24846,8 @@ var GitWorkbenchEngine = class {
       case "canvas_data": {
         const repoPath = this.state.repoIdMap[args.repositoryId] || args.repoPath?.trim();
         if (!repoPath) throw new Error("\u672A\u6CE8\u518C\u7684\u672C\u5730\u4ED3\u5E93 ID");
-        result = await this.buildLocalCanvasData(repoPath, args.limit ?? 26);
+        const windowOpt = args.window ? { ...args.window, ...args.limit !== void 0 ? { limit: args.limit } : {} } : args.limit !== void 0 ? { limit: args.limit } : void 0;
+        result = await this.buildLocalCanvasData(repoPath, windowOpt);
         break;
       }
       case "status_files": {
@@ -24873,6 +25064,13 @@ var commitSearchFilterSchema = external_exports.object({
   ref: external_exports.string().max(200).optional(),
   limit: external_exports.number().int().min(1).max(200).optional()
 }).strict();
+var canvasWindowSchema = external_exports.object({
+  mode: external_exports.enum(["window", "legacy"]).optional(),
+  anchorOid: external_exports.string().regex(/^[0-9a-fA-F]{7,64}$/, "Invalid anchor OID").optional(),
+  branchTips: external_exports.number().int().min(0).max(20).optional(),
+  mainCount: external_exports.number().int().min(8).max(80).optional(),
+  branchCommitDepth: external_exports.number().int().min(1).max(12).optional()
+}).strict();
 var localGraphOpInputSchema = {
   op: external_exports.enum(LOCAL_GRAPH_OP_NAMES),
   repositoryId: external_exports.string().min(1),
@@ -24884,6 +25082,7 @@ var localGraphOpInputSchema = {
   path: external_exports.string().optional(),
   context: external_exports.number().int().min(0).max(20).optional(),
   limit: external_exports.number().int().min(1).max(200).optional(),
+  window: canvasWindowSchema.optional(),
   diffMode: external_exports.enum(["unstaged", "staged", "untracked"]).optional(),
   filter: commitSearchFilterSchema.optional()
 };

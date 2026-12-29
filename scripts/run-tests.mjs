@@ -169,7 +169,8 @@ try {
       "test/http-server.test.mjs",
       "test/repo-watcher.test.mjs",
       "test/v12-features.test.mjs",
-      "test/concurrency-merge.test.mjs"
+      "test/concurrency-merge.test.mjs",
+      "test/canvas-window.test.mjs"
     ],
     {
       cwd: rootDir,

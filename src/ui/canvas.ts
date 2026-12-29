@@ -1,8 +1,10 @@
+import type { CanvasWindowOptions } from "../core/types";
 import { escapeHtml, shortSha } from "./render-github";
 import { triggerForceFeedback } from "./tactile";
 import type { Transport } from "./transport";
 import {
   layoutCanvasGraph,
+  mergeCanvasWindowData,
   type CanvasCommit,
   type CanvasData,
   type CanvasInProgress,
@@ -18,7 +20,11 @@ import {
   type PreviewOperation,
   type PreviewOption
 } from "./canvas-preview";
-import { cubicPath, renderCanvasShellHtml } from "./canvas-render";
+import {
+  cubicPath,
+  renderCanvasShellHtml,
+  renderOutOfWindowBranchesModalHtml
+} from "./canvas-render";
 
 export {
   layoutCanvasGraph,
@@ -69,6 +75,10 @@ export class InteractiveGitCanvas {
   private lastLayout: ReturnType<typeof layoutCanvasGraph> | null = null;
   private filterQuery = "";
   private pairMode = false;
+  private lastTransport: Pick<Transport, "invoke"> | null = null;
+  private lastRepoId: string | null = null;
+  private lastRepoPath?: string;
+  private windowLoading = false;
   private pairSource: {
     kind: "branch" | "commit";
     sha: string;
@@ -97,16 +107,103 @@ export class InteractiveGitCanvas {
     transport: Pick<Transport, "invoke">,
     repositoryId: string,
     repoPath?: string,
-    limit = 26
+    options?: number | CanvasWindowOptions
   ): Promise<CanvasData> {
+    this.lastTransport = transport;
+    this.lastRepoId = repositoryId;
+    this.lastRepoPath = repoPath;
     const res = await transport.invoke<{ data: CanvasData }>("app_local_graph_op", {
       op: "canvas_data",
       repositoryId,
       ...(repoPath ? { repoPath } : {}),
-      limit
+      ...(typeof options === "number"
+        ? { limit: options }
+        : options
+          ? { window: options }
+          : {})
     });
     this.setData(res.data);
     return res.data;
+  }
+
+  public async expandFromAnchor(anchorOid: string, fromNodeOid?: string): Promise<void> {
+    if (!this.lastTransport || !this.lastRepoId || !this.data || this.windowLoading) return;
+    this.windowLoading = true;
+    const beforeX = fromNodeOid ? this.lastLayout?.nodeMap.get(fromNodeOid)?.x : undefined;
+    try {
+      const res = await this.lastTransport.invoke<{ data: CanvasData }>("app_local_graph_op", {
+        op: "canvas_data",
+        repositoryId: this.lastRepoId,
+        ...(this.lastRepoPath ? { repoPath: this.lastRepoPath } : {}),
+        window: {
+          mode: "window",
+          anchorOid,
+          mainCount: 30,
+          branchTips: 0
+        }
+      });
+      if (!this.data) return;
+      const merged = mergeCanvasWindowData(this.data, res.data);
+      const added = merged.commits.length - this.data.commits.length;
+      this.setData(merged);
+      if (beforeX !== undefined && fromNodeOid) {
+        const afterX = this.lastLayout?.nodeMap.get(fromNodeOid)?.x;
+        const viewport = this.container.querySelector<HTMLElement>(".ic-viewport");
+        if (viewport && afterX !== undefined) {
+          viewport.scrollLeft += (afterX - beforeX) * this.zoom;
+        }
+      }
+      if (added > 0) {
+        this.callbacks.onShowToast(`已向左展开 ${added} 个更早提交`);
+      } else {
+        this.callbacks.onShowToast("已没有更多可展开的历史提交");
+      }
+    } catch (err: any) {
+      this.callbacks.onShowToast(err?.message || String(err), true);
+    } finally {
+      this.windowLoading = false;
+    }
+  }
+
+  public async reanchorAt(anchorOid: string, label?: string): Promise<void> {
+    if (!this.lastTransport || !this.lastRepoId || this.windowLoading) return;
+    this.windowLoading = true;
+    try {
+      const res = await this.lastTransport.invoke<{ data: CanvasData }>("app_local_graph_op", {
+        op: "canvas_data",
+        repositoryId: this.lastRepoId,
+        ...(this.lastRepoPath ? { repoPath: this.lastRepoPath } : {}),
+        window: {
+          mode: "window",
+          anchorOid,
+          mainCount: 40,
+          branchTips: 4
+        }
+      });
+      this.selectedOid = anchorOid;
+      this.setData(res.data);
+      this.focusCommit(anchorOid, "smooth");
+      this.callbacks.onShowToast(
+        label ? `已定位到分支 ${label}` : `已定位到提交 ${shortSha(anchorOid)}`
+      );
+    } catch (err: any) {
+      this.callbacks.onShowToast(err?.message || String(err), true);
+    } finally {
+      this.windowLoading = false;
+    }
+  }
+
+  public async resetToHeadWindow(): Promise<void> {
+    if (!this.lastTransport || !this.lastRepoId || this.windowLoading) return;
+    this.windowLoading = true;
+    try {
+      await this.loadFromTransport(this.lastTransport, this.lastRepoId, this.lastRepoPath);
+      this.focusHead();
+    } catch (err: any) {
+      this.callbacks.onShowToast(err?.message || String(err), true);
+    } finally {
+      this.windowLoading = false;
+    }
   }
 
   public setThemeChanged(): void {
@@ -161,14 +258,19 @@ export class InteractiveGitCanvas {
     );
   }
 
-  public focusHead(): void {
+  public focusCommit(oid: string, behavior: ScrollBehavior = "smooth"): void {
     const scroller = this.container.querySelector<HTMLElement>(".ic-viewport");
-    if (!scroller || !this.data || !this.lastLayout) return;
-    const headNode = this.lastLayout.nodeMap.get(this.data.headSha);
-    if (!headNode) return;
-    const targetLeft = Math.max(0, headNode.x * this.zoom - scroller.clientWidth * 0.6);
-    const targetTop = Math.max(0, headNode.y * this.zoom - scroller.clientHeight * 0.45);
-    scroller.scrollTo({ left: targetLeft, top: targetTop, behavior: "smooth" });
+    if (!scroller || !this.lastLayout) return;
+    const node = this.lastLayout.nodeMap.get(oid);
+    if (!node) return;
+    const targetLeft = Math.max(0, node.x * this.zoom - scroller.clientWidth * 0.6);
+    const targetTop = Math.max(0, node.y * this.zoom - scroller.clientHeight * 0.45);
+    scroller.scrollTo({ left: targetLeft, top: targetTop, behavior });
+  }
+
+  public focusHead(): void {
+    if (!this.data) return;
+    this.focusCommit(this.data.headSha, "smooth");
   }
 
   public render(): void {
@@ -308,6 +410,39 @@ export class InteractiveGitCanvas {
     this.container.querySelector("#ic-focus-head")?.addEventListener("click", () => {
       triggerForceFeedback("press");
       this.focusHead();
+    });
+
+    this.container.querySelector("#ic-out-of-window-btn")?.addEventListener("click", () => {
+      triggerForceFeedback("press");
+      this.callbacks.onOpenModal(renderOutOfWindowBranchesModalHtml(data), (modalEl, close) => {
+        modalEl.querySelector("#oow-close")?.addEventListener("click", close);
+        modalEl.querySelector("#oow-cancel")?.addEventListener("click", close);
+        modalEl.querySelectorAll<HTMLButtonElement>("[data-reanchor-sha]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const sha = btn.dataset.reanchorSha;
+            const name = btn.dataset.reanchorName;
+            close();
+            if (sha) void this.reanchorAt(sha, name);
+          });
+        });
+      });
+    });
+
+    this.container.querySelector("#ic-reset-window-btn")?.addEventListener("click", () => {
+      triggerForceFeedback("press");
+      void this.resetToHeadWindow();
+    });
+
+    this.container.querySelectorAll<HTMLButtonElement>("[data-expand-anchor]").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const anchorOid = btn.dataset.expandAnchor;
+        const fromOid = btn.dataset.expandFrom;
+        if (anchorOid) {
+          triggerForceFeedback("press");
+          void this.expandFromAnchor(anchorOid, fromOid);
+        }
+      });
     });
 
     this.container.querySelector("#ic-zoom-out")?.addEventListener("click", () => {

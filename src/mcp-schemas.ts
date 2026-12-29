@@ -49,6 +49,16 @@ export const commitSearchFilterSchema = z
   })
   .strict();
 
+export const canvasWindowSchema = z
+  .object({
+    mode: z.enum(["window", "legacy"]).optional(),
+    anchorOid: z.string().regex(/^[0-9a-fA-F]{7,64}$/, "Invalid anchor OID").optional(),
+    branchTips: z.number().int().min(0).max(20).optional(),
+    mainCount: z.number().int().min(8).max(80).optional(),
+    branchCommitDepth: z.number().int().min(1).max(12).optional()
+  })
+  .strict();
+
 export const localGraphOpInputSchema = {
   op: z.enum(LOCAL_GRAPH_OP_NAMES),
   repositoryId: z.string().min(1),
@@ -60,6 +70,7 @@ export const localGraphOpInputSchema = {
   path: z.string().optional(),
   context: z.number().int().min(0).max(20).optional(),
   limit: z.number().int().min(1).max(200).optional(),
+  window: canvasWindowSchema.optional(),
   diffMode: z.enum(["unstaged", "staged", "untracked"]).optional(),
   filter: commitSearchFilterSchema.optional()
 };

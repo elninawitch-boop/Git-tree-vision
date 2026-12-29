@@ -279,6 +279,27 @@ export interface WorkbenchBundle {
   [key: string]: unknown;
 }
 
+export interface CanvasWindowOptions {
+  mode?: "window" | "legacy";
+  anchorOid?: string;
+  branchTips?: number;
+  mainCount?: number;
+  branchCommitDepth?: number;
+  limit?: number;
+}
+
+export interface CanvasWindowMeta {
+  mode: "window";
+  anchorOid: string;
+  isAnchored: boolean;
+  mainCount: number;
+  branchTips: number;
+  loadedCount: number;
+  totalLocalBranches: number;
+  outOfWindowLocalCount: number;
+  outOfWindowRemoteCount: number;
+}
+
 export interface LocalGraphOpArgs {
   op: LocalGraphOpName;
   repositoryId: string;
@@ -290,6 +311,7 @@ export interface LocalGraphOpArgs {
   path?: string;
   context?: number;
   limit?: number;
+  window?: CanvasWindowOptions;
   diffMode?: "unstaged" | "staged" | "untracked";
   filter?: CommitSearchFilter;
 }

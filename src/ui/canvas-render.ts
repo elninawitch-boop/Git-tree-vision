@@ -52,6 +52,10 @@ export function renderCanvasShellHtml(
           ? "Cherry-pick 摘取冲突"
           : "";
 
+  const outLocalCount = data.localBranches.filter((b) => b.inWindow === false).length;
+  const outRemoteCount = data.remoteBranches.filter((r) => r.inWindow === false).length;
+  const outCount = outLocalCount + outRemoteCount;
+
   return `
     <div class="ic-shell">
       <div class="ic-toolbar">
@@ -75,6 +79,16 @@ export function renderCanvasShellHtml(
             ↺ 撤销
           </button>
           <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" id="ic-focus-head" title="定位到当前 HEAD">⌖ 定位 HEAD</button>
+          ${
+            outCount > 0
+              ? `<button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" id="ic-out-of-window-btn" title="查看未在当前画布窗口中的分支，点击即可以其尖端开窗定位">窗口外分支 (${outCount})</button>`
+              : ""
+          }
+          ${
+            data.windowMeta?.isAnchored
+              ? `<button type="button" class="wb-btn wb-btn-secondary wb-btn-xs spring-btn" id="ic-reset-window-btn" title="返回默认 HEAD 窗口">回到 HEAD 窗口</button>`
+              : ""
+          }
           <div class="ic-zoom-group">
             <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" id="ic-zoom-out" title="缩小">−</button>
             <span class="ic-zoom-val">${Math.round(view.zoom * 100)}%</span>
@@ -210,6 +224,14 @@ export function renderCanvasShellHtml(
                       style="left:${node.x}px;top:${node.y}px;--node-color:${color};">
                       ${topStickyHtml}
                       <div class="ic-circle-wrap">
+                        ${
+                          !node.isWorktree && node.commit.hasHiddenAncestors
+                            ? (() => {
+                                const expandOid = node.commit.missingParents?.[0] || node.commit.oid;
+                                return `<button type="button" class="ic-node-handle expand-ancestors" draggable="false" data-expand-anchor="${escapeHtml(expandOid)}" data-expand-from="${escapeHtml(node.commit.oid)}" title="还有更早的历史提交，点击从 ${escapeHtml(shortSha(expandOid))} 展开">⋯</button>`;
+                              })()
+                            : ""
+                        }
                         <button type="button" class="ic-circle ${node.commit.parents.length > 1 ? "is-merge" : ""}"
                           draggable="false"
                           data-circle-oid="${escapeHtml(node.commit.oid)}"
@@ -236,5 +258,44 @@ export function renderCanvasShellHtml(
           </div>
         </div>
       </div>
+    </div>`;
+}
+
+export function renderOutOfWindowBranchesModalHtml(data: CanvasData): string {
+  const outLocals = data.localBranches.filter((b) => b.inWindow === false);
+  const outRemotes = data.remoteBranches.filter((r) => r.inWindow === false);
+  const renderRow = (b: CanvasRef, kindLabel: string) => `
+    <div class="ic-oow-row">
+      <div class="ic-oow-meta">
+        <span class="wb-badge">${escapeHtml(kindLabel)}</span>
+        <strong class="ic-oow-name" title="${escapeHtml(b.name)}">${escapeHtml(b.name)}</strong>
+        <code class="wb-sha-pill">${escapeHtml(shortSha(b.sha))}</code>
+        <span class="wb-badge wb-badge-warn">未在当前视图</span>
+      </div>
+      <button type="button" class="wb-btn wb-btn-secondary wb-btn-xs spring-btn" data-reanchor-sha="${escapeHtml(b.sha)}" data-reanchor-name="${escapeHtml(b.name)}">定位开窗</button>
+    </div>`;
+
+  return `
+    <div class="wb-modal-header">
+      <span>窗口外分支（${outLocals.length + outRemotes.length}）</span>
+      <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" id="oow-close">✕</button>
+    </div>
+    <div class="wb-modal-body" style="display:grid;gap:10px;">
+      <div style="font-size:12px;color:var(--wb-muted);">
+        为保证大仓库画布流畅，以下分支尖端暂未纳入当前视图。点击「定位开窗」可以该分支尖端重新打开历史窗口。
+      </div>
+      <div class="ic-oow-list">
+        ${
+          outLocals.length === 0 && outRemotes.length === 0
+            ? `<div style="padding:18px;text-align:center;color:var(--wb-muted);">所有分支均已在当前视图中。</div>`
+            : [
+                ...outLocals.map((b) => renderRow(b, "本地")),
+                ...outRemotes.map((r) => renderRow(r, "远程"))
+              ].join("")
+        }
+      </div>
+    </div>
+    <div class="wb-modal-footer">
+      <button type="button" class="wb-btn wb-btn-ghost spring-btn" id="oow-cancel">关闭</button>
     </div>`;
 }
