@@ -162,6 +162,7 @@ export interface WorkingTreeFileDiff {
   mode: "unstaged" | "staged" | "untracked";
   binary: boolean;
   truncated: boolean;
+  diffHash: string;
   fileHeader: string[];
   hunks: DiffHunk[];
   rawPatch: string;
@@ -309,6 +310,8 @@ export interface GitActionArgs {
   stagedOnly?: boolean;
   filePath?: string;
   hunkIndex?: number;
+  diffHash?: string;
+  expectedHeader?: string;
   worktreePath?: string;
   createBranch?: boolean;
   remote?: string;

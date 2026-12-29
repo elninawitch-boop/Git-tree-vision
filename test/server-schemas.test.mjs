@@ -136,9 +136,21 @@ describe("Task 1.5 MCP Zod schemas", () => {
         path: "E:/repo",
         action: "stage_hunk",
         filePath: "README.md",
-        hunkIndex: 0
+        hunkIndex: 0,
+        diffHash: "0123456789abcdef",
+        expectedHeader: "@@ -1,3 +1,3 @@"
       }).success,
       true
+    );
+    assert.equal(
+      actionSchema.safeParse({
+        path: "E:/repo",
+        action: "stage_hunk",
+        filePath: "README.md",
+        hunkIndex: 0,
+        diffHash: "x".repeat(65)
+      }).success,
+      false
     );
     assert.equal(
       actionSchema.safeParse({

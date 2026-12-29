@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
+import { pathToFileURL } from "node:url";
 
 import {
   GitWorkbenchEngine,
@@ -214,6 +215,104 @@ describe("v1.2 working-tree file Diff & hunk-level staging", () => {
           filePath: "../escape.txt"
         })
       );
+
+      // B5 #5: explicit error when attempting stage_hunk on an untracked file.
+      await assert.rejects(
+        () =>
+          env.engine.runGitAction({
+            path: env.repo,
+            action: "stage_hunk",
+            filePath: "-weird.txt",
+            hunkIndex: 0
+          }),
+        /未跟踪新文件/
+      );
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("rejects stale diffHash and concurrent duplicate hunk staging without staging wrong hunk (B1)", async () => {
+    const env = createTempRepo();
+    try {
+      const lines = Array.from({ length: 60 }, (_, i) => `L${i + 1}`);
+      const filePath = path.join(env.repo, "four.txt");
+      fs.writeFileSync(filePath, lines.join("\n") + "\n", "utf8");
+      git(env.repo, ["add", "four.txt"]);
+      git(env.repo, ["commit", "-m", "add four.txt"]);
+
+      const mod = [...lines];
+      mod[1] = "MARK_A";
+      mod[18] = "MARK_B";
+      mod[35] = "MARK_C";
+      mod[52] = "MARK_D";
+      fs.writeFileSync(filePath, mod.join("\n") + "\n", "utf8");
+
+      const insp = await env.engine.inspectLocalPath(env.repo);
+      const diff0 = await env.engine.localGraphOp({
+        op: "worktree_diff",
+        repositoryId: insp.repoId,
+        repoPath: env.repo,
+        path: "four.txt",
+        diffMode: "unstaged"
+      });
+      assert.equal(diff0.data.hunks.length, 4);
+      assert.ok(diff0.data.diffHash);
+
+      // Stage hunk 0 with diff0.diffHash -> succeeds (MARK_A).
+      await env.engine.runGitAction({
+        path: env.repo,
+        action: "stage_hunk",
+        filePath: "four.txt",
+        hunkIndex: 0,
+        diffHash: diff0.data.diffHash,
+        expectedHeader: diff0.data.hunks[0].header
+      });
+
+      // Stale click on old hunk 1 (MARK_B) with old diff0.diffHash MUST reject instead of staging MARK_C!
+      await assert.rejects(
+        () =>
+          env.engine.runGitAction({
+            path: env.repo,
+            action: "stage_hunk",
+            filePath: "four.txt",
+            hunkIndex: 1,
+            diffHash: diff0.data.diffHash,
+            expectedHeader: diff0.data.hunks[1].header
+          }),
+        /文件差异已变化/
+      );
+      const stagedCheck = git(env.repo, ["diff", "--cached", "--", "four.txt"]);
+      assert.equal(stagedCheck.includes("MARK_A"), true);
+      assert.equal(stagedCheck.includes("MARK_C"), false);
+
+      // Reset index and fire 5 concurrent stage_hunk(0, freshHash) calls: exactly 1 must succeed.
+      git(env.repo, ["reset", "--quiet", "HEAD", "--", "four.txt"]);
+      const diffFresh = await env.engine.localGraphOp({
+        op: "worktree_diff",
+        repositoryId: insp.repoId,
+        repoPath: env.repo,
+        path: "four.txt",
+        diffMode: "unstaged"
+      });
+      const results = await Promise.allSettled(
+        Array.from({ length: 5 }, () =>
+          env.engine.runGitAction({
+            path: env.repo,
+            action: "stage_hunk",
+            filePath: "four.txt",
+            hunkIndex: 0,
+            diffHash: diffFresh.data.diffHash,
+            expectedHeader: diffFresh.data.hunks[0].header
+          })
+        )
+      );
+      const okCount = results.filter((r) => r.status === "fulfilled").length;
+      assert.equal(okCount, 1);
+      const stagedAfterRace = git(env.repo, ["diff", "--cached", "--", "four.txt"]);
+      assert.equal(stagedAfterRace.includes("MARK_A"), true);
+      assert.equal(stagedAfterRace.includes("MARK_B"), false);
+      assert.equal(stagedAfterRace.includes("MARK_C"), false);
     } finally {
       env.cleanup();
     }
@@ -405,7 +504,230 @@ describe("v1.2 Commit search & filter", () => {
           filter: { filePath: "../secret.txt" }
         })
       );
+
+      // B3: commit subject containing literal tab must NOT spill into refs.
+      fs.writeFileSync(path.join(env.repo, "tab.txt"), "t\n", "utf8");
+      git(env.repo, ["add", "tab.txt"]);
+      git(env.repo, ["commit", "-m", "feat: fix\tindent alignment"]);
+      const byTab = await env.engine.localGraphOp({
+        op: "search_commits",
+        repositoryId: insp.repoId,
+        repoPath: env.repo,
+        filter: { text: "indent alignment" }
+      });
+      assert.equal(byTab.data.commits.length, 1);
+      assert.equal(byTab.data.commits[0].subject, "feat: fix\tindent alignment");
+      assert.equal(byTab.data.commits[0].refs.includes("indent alignment"), false);
+
+      // B5 #2: nonexistent ref surfaces error instead of silent empty array.
+      await assert.rejects(() =>
+        env.engine.localGraphOp({
+          op: "search_commits",
+          repositoryId: insp.repoId,
+          repoPath: env.repo,
+          filter: { ref: "refs/heads/does-not-exist-xyz" }
+        })
+      );
     } finally {
+      env.cleanup();
+    }
+  });
+});
+
+describe("B2 concurrent merge serialization & B4 continue undo & B5 worktreeCount", () => {
+  it("serializes single-engine concurrent merges to different target branches with zero cross-branch mistakes (B2)", async () => {
+    const env = createTempRepo();
+    try {
+      fs.writeFileSync(path.join(env.repo, "base.txt"), "base\n", "utf8");
+      git(env.repo, ["add", "."]);
+      git(env.repo, ["commit", "-m", "base"]);
+
+      for (let round = 0; round < 4; round++) {
+        const tA = `tA-${round}`;
+        const tB = `tB-${round}`;
+        const sA = `sA-${round}`;
+        const sB = `sB-${round}`;
+
+        git(env.repo, ["branch", tA, "main"]);
+        git(env.repo, ["branch", tB, "main"]);
+
+        git(env.repo, ["checkout", "-b", sA, "main"]);
+        fs.writeFileSync(path.join(env.repo, `${sA}.txt`), sA, "utf8");
+        git(env.repo, ["add", "."]);
+        git(env.repo, ["commit", "-m", sA]);
+
+        git(env.repo, ["checkout", "-b", sB, "main"]);
+        fs.writeFileSync(path.join(env.repo, `${sB}.txt`), sB, "utf8");
+        git(env.repo, ["add", "."]);
+        git(env.repo, ["commit", "-m", sB]);
+
+        git(env.repo, ["checkout", "main"]);
+
+        const [r1, r2] = await Promise.all([
+          env.engine.runGitAction({ path: env.repo, action: "merge", target: sA, intoBranch: tA }),
+          env.engine.runGitAction({ path: env.repo, action: "merge", target: sB, intoBranch: tB })
+        ]);
+        assert.equal(r1.payload.ok, true);
+        assert.equal(r2.payload.ok, true);
+
+        const isAncestor = (a, b) => {
+          try {
+            git(env.repo, ["merge-base", "--is-ancestor", a, b]);
+            return true;
+          } catch {
+            return false;
+          }
+        };
+        assert.equal(isAncestor(sA, tA), true, `round ${round}: ${sA} must be in ${tA}`);
+        assert.equal(isAncestor(sB, tA), false, `round ${round}: ${sB} must NOT be in ${tA}`);
+        assert.equal(isAncestor(sB, tB), true, `round ${round}: ${sB} must be in ${tB}`);
+        assert.equal(isAncestor(sA, tB), false, `round ${round}: ${sA} must NOT be in ${tB}`);
+      }
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("serializes 4 independent OS processes merging into main with zero false conflicts (B2)", async () => {
+    const env = createTempRepo();
+    try {
+      fs.writeFileSync(path.join(env.repo, "base.txt"), "base\n", "utf8");
+      git(env.repo, ["add", "."]);
+      git(env.repo, ["commit", "-m", "base"]);
+
+      const branches = ["proc-1", "proc-2", "proc-3", "proc-4"];
+      for (const br of branches) {
+        git(env.repo, ["checkout", "-b", br, "main"]);
+        fs.writeFileSync(path.join(env.repo, `${br}.txt`), `${br}\n`, "utf8");
+        git(env.repo, ["add", "."]);
+        git(env.repo, ["commit", "-m", `add ${br}`]);
+      }
+      git(env.repo, ["checkout", "main"]);
+
+      const moduleUrl = pathToFileURL(path.resolve(process.cwd(), ".tmp-test", "git-actions.mjs")).href;
+      const runWorker = (br, idx) =>
+        new Promise((resolve, reject) => {
+          const workerDataDir = path.join(env.root, `data-worker-${idx}`);
+          fs.mkdirSync(workerDataDir, { recursive: true });
+          const script = [
+            `import { GitWorkbenchEngine } from ${JSON.stringify(moduleUrl)};`,
+            `const e = new GitWorkbenchEngine(${JSON.stringify(workerDataDir)});`,
+            `const r = await e.runGitAction({ path: ${JSON.stringify(env.repo)}, action: "merge", target: ${JSON.stringify(br)}, intoBranch: "main" });`,
+            `e.dispose();`,
+            `console.log(JSON.stringify({ ok: r.payload.ok, conflict: Boolean(r.payload.conflict) }));`
+          ].join(" ");
+          const child = spawn(process.execPath, ["--input-type=module", "-e", script], {
+            stdio: ["ignore", "pipe", "pipe"],
+            windowsHide: true
+          });
+          let out = "";
+          let err = "";
+          child.stdout.on("data", (d) => (out += d.toString("utf8")));
+          child.stderr.on("data", (d) => (err += d.toString("utf8")));
+          child.on("close", (code) => {
+            if (code !== 0) reject(new Error(`Worker ${br} exited ${code}: ${err}`));
+            else resolve(JSON.parse(out.trim().split(/\r?\n/).pop() || "{}"));
+          });
+        });
+
+      const workerResults = await Promise.all(branches.map((br, i) => runWorker(br, i)));
+      for (const wr of workerResults) {
+        assert.equal(wr.ok, true);
+        assert.equal(wr.conflict, false);
+      }
+      assert.equal(git(env.repo, ["status", "--porcelain=v1"]).trim(), "");
+      for (const br of branches) {
+        assert.equal(fs.existsSync(path.join(env.repo, `${br}.txt`)), true);
+      }
+      assert.equal(fs.existsSync(path.join(env.repo, ".git", "gtv-op.lock")), false);
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("records undo entry after continue_in_progress completes a conflicted merge (B4)", async () => {
+    const env = createTempRepo();
+    try {
+      fs.writeFileSync(path.join(env.repo, "shared.txt"), "base\n", "utf8");
+      git(env.repo, ["add", "."]);
+      git(env.repo, ["commit", "-m", "base"]);
+      const mainBeforeSha = git(env.repo, ["rev-parse", "HEAD"]).trim();
+
+      git(env.repo, ["checkout", "-b", "topic"]);
+      fs.writeFileSync(path.join(env.repo, "shared.txt"), "from topic\n", "utf8");
+      git(env.repo, ["add", "."]);
+      git(env.repo, ["commit", "-m", "topic edit"]);
+
+      git(env.repo, ["checkout", "main"]);
+      fs.writeFileSync(path.join(env.repo, "shared.txt"), "from main\n", "utf8");
+      git(env.repo, ["add", "."]);
+      git(env.repo, ["commit", "-m", "main edit"]);
+      const preMergeSha = git(env.repo, ["rev-parse", "HEAD"]).trim();
+      assert.notEqual(preMergeSha, mainBeforeSha);
+
+      const mergeRes = await env.engine.runGitAction({
+        path: env.repo,
+        action: "merge",
+        target: "topic"
+      });
+      assert.equal(mergeRes.payload.conflict, true);
+
+      // Resolve conflict, stage, and continue.
+      fs.writeFileSync(path.join(env.repo, "shared.txt"), "resolved\n", "utf8");
+      await env.engine.runGitAction({
+        path: env.repo,
+        action: "stage_file",
+        filePath: "shared.txt"
+      });
+      const contRes = await env.engine.runGitAction({
+        path: env.repo,
+        action: "continue_in_progress"
+      });
+      assert.equal(contRes.payload.ok, true);
+
+      const parents = git(env.repo, ["log", "-1", "--format=%P"]).trim().split(" ");
+      assert.equal(parents.length, 2);
+
+      // Undo must restore HEAD cleanly back to preMergeSha.
+      const undoRes = await env.engine.runGitAction({
+        path: env.repo,
+        action: "undo_canvas_action"
+      });
+      assert.equal(undoRes.payload.ok, true);
+      assert.equal(git(env.repo, ["rev-parse", "HEAD"]).trim(), preMergeSha);
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("excludes deleted prunable worktree directories from worktreeCount (B5 #1)", async () => {
+    const env = createTempRepo();
+    const wtPath = path.join(env.root, "wt-deleted");
+    try {
+      fs.writeFileSync(path.join(env.repo, "a.txt"), "1\n", "utf8");
+      git(env.repo, ["add", "."]);
+      git(env.repo, ["commit", "-m", "init"]);
+
+      await env.engine.runGitAction({
+        path: env.repo,
+        action: "worktree_add",
+        worktreePath: wtPath,
+        target: "feat/ghost",
+        createBranch: true
+      });
+      const inspLive = await env.engine.inspectLocalPath(env.repo);
+      assert.equal(inspLive.worktreeCount, 2);
+
+      // Simulate user deleting worktree folder externally without git worktree remove.
+      fs.rmSync(wtPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      const inspPrunable = await env.engine.inspectLocalPath(env.repo);
+      assert.equal(inspPrunable.worktreeCount, 1);
+    } finally {
+      try {
+        git(env.repo, ["worktree", "prune"]);
+      } catch {
+        // ignore
+      }
       env.cleanup();
     }
   });

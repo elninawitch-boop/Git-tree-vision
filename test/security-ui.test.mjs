@@ -64,6 +64,7 @@ describe("Core & UI host decoupling", () => {
     "src/core/repo-inspect.ts",
     "src/core/canvas-data.ts",
     "src/core/repo-watcher.ts",
+    "src/core/repo-lock.ts",
     "src/core/worktree-diff.ts",
     "src/core/worktree-ops.ts",
     "src/core/commit-search.ts",

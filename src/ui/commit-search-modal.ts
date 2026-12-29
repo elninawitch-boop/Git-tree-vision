@@ -76,6 +76,28 @@ export function openCommitSearchModal(
 
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let searchSeq = 0;
+  let disposed = false;
+
+  const backdropObserver = new MutationObserver(() => {
+    if (ctx.modalBackdrop.hidden) {
+      cleanup();
+    }
+  });
+  const cleanup = () => {
+    if (disposed) return;
+    disposed = true;
+    searchSeq += 1;
+    if (debounceTimer) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    backdropObserver.disconnect();
+  };
+  const closeAndCleanup = () => {
+    cleanup();
+    ctx.closeModal();
+  };
+  backdropObserver.observe(ctx.modalBackdrop, { attributes: true, attributeFilter: ["hidden"] });
 
   const runSearch = async () => {
     const mySeq = ++searchSeq;
@@ -130,7 +152,7 @@ export function openCommitSearchModal(
               </div>
               <div class="wb-cs-actions">
                 <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" data-cs-diff="${idx}">详尽 Diff</button>
-                <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" data-cs-checkout="${idx}">检出</button>
+                <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" data-cs-checkout="${idx}" title="检出该提交（进入游离 HEAD，可在底部栏点击「在此建分支」固化）">检出 (游离)</button>
                 <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" data-cs-branch="${idx}">建分支</button>
               </div>
             </div>`;
@@ -147,7 +169,7 @@ export function openCommitSearchModal(
         btn.addEventListener("click", () => {
           const item = commits[Number(btn.dataset.csCheckout)];
           if (!item) return;
-          ctx.closeModal();
+          closeAndCleanup();
           void ctx.runLocalGitAction("checkout", { target: item.oid });
         });
       });
@@ -165,14 +187,16 @@ export function openCommitSearchModal(
   };
 
   const scheduleSearch = () => {
+    if (disposed) return;
     if (debounceTimer) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
-      void runSearch();
+      debounceTimer = null;
+      if (!disposed) void runSearch();
     }, 250);
   };
 
-  ctx.modalBox.querySelector("#cs-close")?.addEventListener("click", ctx.closeModal);
-  ctx.modalBox.querySelector("#cs-cancel")?.addEventListener("click", ctx.closeModal);
+  ctx.modalBox.querySelector("#cs-close")?.addEventListener("click", closeAndCleanup);
+  ctx.modalBox.querySelector("#cs-cancel")?.addEventListener("click", closeAndCleanup);
   ctx.modalBox.querySelector("#cs-run-btn")?.addEventListener("click", () => void runSearch());
   ctx.modalBox.querySelector("#cs-reset-btn")?.addEventListener("click", () => {
     textInput.value = "";

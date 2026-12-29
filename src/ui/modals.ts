@@ -352,6 +352,16 @@ export function createWorkbenchModals(ctx: ModalContext) {
     let activeFilePath = "";
     let activeDiffTab: "unstaged" | "staged" | "untracked" = "unstaged";
     let diffLoadSeq = 0;
+    let hunkActionBusy = false;
+    const setDiffActionsDisabled = (disabled: boolean) => {
+      modalBox
+        .querySelectorAll<HTMLButtonElement>(
+          "[data-hunk-action], [data-whole-file-action], [data-quick-stage-idx]"
+        )
+        .forEach((b) => {
+          b.disabled = disabled;
+        });
+    };
 
     const loadAndRender = async () => {
       renderLoading();
@@ -514,9 +524,11 @@ export function createWorkbenchModals(ctx: ModalContext) {
             });
 
             diffPane.querySelector<HTMLButtonElement>("[data-whole-file-action]")?.addEventListener("click", async (ev) => {
+              if (hunkActionBusy) return;
               const btn = ev.currentTarget as HTMLButtonElement;
               const action = btn.dataset.wholeFileAction as "stage_file" | "unstage_file";
-              btn.disabled = true;
+              hunkActionBusy = true;
+              setDiffActionsDisabled(true);
               draftSummary = summaryInput.value;
               draftDesc = descInput.value;
               try {
@@ -529,16 +541,20 @@ export function createWorkbenchModals(ctx: ModalContext) {
                 showToast(actRes.message || "已更新暂存区");
                 await loadAndRender();
               } catch (err: any) {
-                btn.disabled = false;
                 showToast(err?.message || String(err), true);
+              } finally {
+                hunkActionBusy = false;
+                setDiffActionsDisabled(false);
               }
             });
 
             diffPane.querySelectorAll<HTMLButtonElement>("[data-hunk-action]").forEach((hBtn) => {
               hBtn.addEventListener("click", async () => {
+                if (hunkActionBusy) return;
                 const dir = hBtn.dataset.hunkAction as "stage" | "unstage";
                 const hunkIndex = Number(hBtn.dataset.hunkIdx);
-                hBtn.disabled = true;
+                hunkActionBusy = true;
+                setDiffActionsDisabled(true);
                 draftSummary = summaryInput.value;
                 draftDesc = descInput.value;
                 try {
@@ -546,14 +562,20 @@ export function createWorkbenchModals(ctx: ModalContext) {
                     path: localState.resolvedPath,
                     action: dir === "stage" ? "stage_hunk" : "unstage_hunk",
                     filePath: file.path,
-                    hunkIndex
+                    hunkIndex,
+                    ...(diffRes.data.diffHash ? { diffHash: diffRes.data.diffHash } : {}),
+                    ...(diffRes.data.hunks[hunkIndex]?.header
+                      ? { expectedHeader: diffRes.data.hunks[hunkIndex].header }
+                      : {})
                   });
                   if (actRes.local) ctx.renderLocalState(actRes.local, false);
                   showToast(actRes.message || "已更新代码块暂存状态");
                   await loadAndRender();
                 } catch (err: any) {
-                  hBtn.disabled = false;
                   showToast(err?.message || String(err), true);
+                } finally {
+                  hunkActionBusy = false;
+                  setDiffActionsDisabled(false);
                 }
               });
             });
@@ -610,10 +632,12 @@ export function createWorkbenchModals(ctx: ModalContext) {
 
         modalBox.querySelectorAll<HTMLButtonElement>("[data-quick-stage-idx]").forEach((qBtn) => {
           qBtn.addEventListener("click", async () => {
+            if (hunkActionBusy) return;
             const file = files[Number(qBtn.dataset.quickStageIdx)];
             const action = qBtn.dataset.quickAction as "stage_file" | "unstage_file";
             if (!file) return;
-            qBtn.disabled = true;
+            hunkActionBusy = true;
+            setDiffActionsDisabled(true);
             draftSummary = summaryInput.value;
             draftDesc = descInput.value;
             try {
@@ -626,8 +650,10 @@ export function createWorkbenchModals(ctx: ModalContext) {
               showToast(actRes.message || "已更新暂存区");
               await loadAndRender();
             } catch (err: any) {
-              qBtn.disabled = false;
               showToast(err?.message || String(err), true);
+            } finally {
+              hunkActionBusy = false;
+              setDiffActionsDisabled(false);
             }
           });
         });

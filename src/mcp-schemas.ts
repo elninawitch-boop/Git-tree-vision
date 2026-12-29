@@ -80,6 +80,8 @@ export const gitActionInputSchema = {
   stagedOnly: z.boolean().optional(),
   filePath: z.string().min(1).max(1000).optional(),
   hunkIndex: z.number().int().min(0).max(5000).optional(),
+  diffHash: z.string().max(64).optional(),
+  expectedHeader: z.string().max(240).optional(),
   worktreePath: z.string().min(1).max(1000).optional(),
   createBranch: z.boolean().optional(),
   remote: z.string().optional(),

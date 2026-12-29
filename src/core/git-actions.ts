@@ -42,6 +42,7 @@ import {
   inspectLocalPathData,
   pushRecentPathOrRemote
 } from "./repo-inspect";
+import { RepoOperationLock } from "./repo-lock";
 import {
   computeRepoVersion,
   RepoWatcher,
@@ -385,6 +386,7 @@ export class GitWorkbenchEngine {
   private readonly localBackend: LocalGitBackend;
   private readonly githubProviders = new Map<string, GitHubGitGraphProvider>();
   private readonly repoWatcher = new RepoWatcher();
+  private readonly repoOpLock: RepoOperationLock;
   private readonly changeListeners = new Set<(ev: RepoVersionSnapshot) => void>();
   private readonly lastEmittedVersionByRepo = new Map<string, string>();
   private readonly tokenStore: TokenStore;
@@ -402,6 +404,7 @@ export class GitWorkbenchEngine {
           ? path.resolve(options.dataDir)
           : parseDataDir();
     this.dataDir = resolvedDir;
+    this.repoOpLock = new RepoOperationLock(this.dataDir);
     this.stateFile = path.join(this.dataDir, "state.json");
     this.stateLockFile = path.join(this.dataDir, "state.json.lock");
     this.secretsFile = path.join(this.dataDir, "secrets.json");
@@ -1080,9 +1083,15 @@ export class GitWorkbenchEngine {
       };
     }
 
-    return this.repoWatcher.withMuted(
-      () => this.executeMutatingGitAction(args as GitActionArgs & { action: Exclude<GitActionName, "open_terminal"> }, resolvedDir),
-      false
+    return this.repoOpLock.withLock(resolvedDir, () =>
+      this.repoWatcher.withMuted(
+        () =>
+          this.executeMutatingGitAction(
+            args as GitActionArgs & { action: Exclude<GitActionName, "open_terminal"> },
+            resolvedDir
+          ),
+        false
+      )
     );
   }
 
@@ -1135,12 +1144,45 @@ export class GitWorkbenchEngine {
       const res = await runGit(repoRoot, ["rev-parse", "--verify", refName]);
       return res.stdout.trim();
     };
-    const buildConflictResult = async (opLabel: string): Promise<GitActionResult | null> => {
-      const [inProgress, updated] = await Promise.all([
-        this.detectInProgressGitOp(repoRoot),
-        this.inspectLocalPath(repoRoot)
-      ]);
-      if (inProgress.kind) {
+    const CONFLICT_OUTPUT_RE =
+      /CONFLICT\s*\(|Automatic merge failed|fix conflicts and then commit|Resolve all conflicts manually|could not apply|Merge conflict in/i;
+    const assertOnBranch = async (expectedBranch: string, opLabel: string): Promise<void> => {
+      const sym = await runGit(repoRoot, ["symbolic-ref", "--quiet", "--short", "HEAD"], {
+        allowFailure: true
+      });
+      const actual = sym.code === 0 ? sym.stdout.trim() : "";
+      if (actual !== expectedBranch) {
+        throw new Error(
+          `执行「${opLabel}」前检测到当前分支已变为「${actual || "游离 HEAD"}」（预期「${expectedBranch}」），已中止以防跨分支误操作。`
+        );
+      }
+    };
+    const restoreBranchIfSwitched = async (switched: boolean): Promise<void> => {
+      if (!switched || prevDetached || !prevBranch) return;
+      try {
+        const ip = await this.detectInProgressGitOp(repoRoot);
+        if (ip.kind) return;
+        const st = await runGit(repoRoot, ["--no-optional-locks", "status", "--porcelain=v1"], {
+          allowFailure: true
+        });
+        if (st.code === 0 && !st.stdout.trim()) {
+          await runGit(repoRoot, ["checkout", prevBranch], { allowFailure: true });
+        }
+      } catch {
+        // best-effort recovery only
+      }
+    };
+    const buildConflictResult = async (
+      opLabel: string,
+      expectedKind: "merge" | "rebase" | "cherry-pick",
+      cmdOutput: string
+    ): Promise<GitActionResult | null> => {
+      const inProgress = await this.detectInProgressGitOp(repoRoot);
+      const matchesExpected = inProgress.kind === expectedKind;
+      const hasRealConflict =
+        inProgress.conflictedFiles.length > 0 || CONFLICT_OUTPUT_RE.test(cmdOutput);
+      if (matchesExpected && hasRealConflict) {
+        const updated = await this.inspectLocalPath(repoRoot);
         const msg = `${opLabel}遇到代码冲突（${inProgress.conflictedFiles.length} 个文件），请解决后继续，或点「中止恢复」 / 让 AI 协助处理。`;
         return {
           text: msg,
@@ -1264,15 +1306,22 @@ export class GitWorkbenchEngine {
           throw new Error(`分支「${destBranch}」已包含「${source}」的全部提交，无需重复合并。`);
         }
         ensureCleanWorktree("合并 Merge");
-        if (destBranch !== prevBranch || prevDetached) {
+        const switchedBranch = destBranch !== prevBranch || prevDetached;
+        if (switchedBranch) {
           await runGit(repoRoot, ["checkout", destBranch]);
         }
+        await assertOnBranch(destBranch, `合并 ${source} → ${destBranch}`);
         const destBeforeSha = await resolveFullSha(`refs/heads/${destBranch}`);
         const mergeArgs = ["merge", args.noFf === false ? "--ff" : "--no-ff", "--no-edit", source];
         const res = await runGit(repoRoot, mergeArgs, { allowFailure: true });
         if (res.code !== 0) {
-          const conflictRes = await buildConflictResult(`合并 ${source} → ${destBranch}`);
+          const conflictRes = await buildConflictResult(
+            `合并 ${source} → ${destBranch}`,
+            "merge",
+            `${res.stdout}\n${res.stderr}`
+          );
           if (conflictRes) return conflictRes;
+          await restoreBranchIfSwitched(switchedBranch);
           throw new Error((res.stderr || res.stdout || "Merge 失败").trim());
         }
         const resultSha = await resolveFullSha(`refs/heads/${destBranch}`);
@@ -1286,7 +1335,9 @@ export class GitWorkbenchEngine {
           prevBranchSha: destBeforeSha,
           resultSha
         });
-        outputMsg = `已将 ${source} 合并到 ${destBranch}`;
+        outputMsg = switchedBranch
+          ? `已切换到 ${destBranch} 并将 ${source} 合并到 ${destBranch}`
+          : `已将 ${source} 合并到 ${destBranch}`;
         break;
       }
       case "rebase": {
@@ -1305,17 +1356,25 @@ export class GitWorkbenchEngine {
           throw new Error(`分支「${targetBranch}」已经在「${ontoRef}」的基础上，无需执行变基（Rebase）。`);
         }
         ensureCleanWorktree("变基 Rebase");
-        if (targetBranch !== prevBranch || prevDetached) {
+        const switchedBranch = targetBranch !== prevBranch || prevDetached;
+        if (switchedBranch) {
           await runGit(repoRoot, ["checkout", targetBranch]);
         }
+        await assertOnBranch(targetBranch, `变基 ${targetBranch} → ${ontoRef}`);
         const targetBeforeSha = await resolveFullSha(`refs/heads/${targetBranch}`);
         const res = await runGit(repoRoot, ["-c", "core.editor=true", "rebase", ontoRef], {
           allowFailure: true,
-          timeoutMs: 45_000
+          timeoutMs: 45_000,
+          env: { ...process.env, GIT_EDITOR: ":" }
         });
         if (res.code !== 0) {
-          const conflictRes = await buildConflictResult(`变基 ${targetBranch} → ${ontoRef}`);
+          const conflictRes = await buildConflictResult(
+            `变基 ${targetBranch} → ${ontoRef}`,
+            "rebase",
+            `${res.stdout}\n${res.stderr}`
+          );
           if (conflictRes) return conflictRes;
+          await restoreBranchIfSwitched(switchedBranch);
           throw new Error((res.stderr || res.stdout || "Rebase 失败").trim());
         }
         const resultSha = await resolveFullSha(`refs/heads/${targetBranch}`);
@@ -1329,7 +1388,9 @@ export class GitWorkbenchEngine {
           prevBranchSha: targetBeforeSha,
           resultSha
         });
-        outputMsg = `已将 ${targetBranch} 变基（Rebase）到 ${ontoRef} 之后`;
+        outputMsg = switchedBranch
+          ? `已切换到 ${targetBranch} 并变基（Rebase）到 ${ontoRef} 之后`
+          : `已将 ${targetBranch} 变基（Rebase）到 ${ontoRef} 之后`;
         break;
       }
       case "cherry_pick": {
@@ -1348,14 +1409,21 @@ export class GitWorkbenchEngine {
           throw new Error(`分支「${destBranch}」已包含提交 ${commitSha.slice(0, 7)}，无需重复摘取（Cherry-pick）。`);
         }
         ensureCleanWorktree("摘取提交 Cherry-pick");
-        if (destBranch !== prevBranch || prevDetached) {
+        const switchedBranch = destBranch !== prevBranch || prevDetached;
+        if (switchedBranch) {
           await runGit(repoRoot, ["checkout", destBranch]);
         }
+        await assertOnBranch(destBranch, `Cherry-pick ${commitSha.slice(0, 7)} → ${destBranch}`);
         const destBeforeSha = await resolveFullSha(`refs/heads/${destBranch}`);
         const res = await runGit(repoRoot, ["cherry-pick", commitSha], { allowFailure: true });
         if (res.code !== 0) {
-          const conflictRes = await buildConflictResult(`Cherry-pick ${commitSha.slice(0, 7)}`);
+          const conflictRes = await buildConflictResult(
+            `Cherry-pick ${commitSha.slice(0, 7)}`,
+            "cherry-pick",
+            `${res.stdout}\n${res.stderr}`
+          );
           if (conflictRes) return conflictRes;
+          await restoreBranchIfSwitched(switchedBranch);
           throw new Error((res.stderr || res.stdout || "Cherry-pick 失败").trim());
         }
         const resultSha = await resolveFullSha(`refs/heads/${destBranch}`);
@@ -1369,7 +1437,9 @@ export class GitWorkbenchEngine {
           prevBranchSha: destBeforeSha,
           resultSha
         });
-        outputMsg = `已将提交 ${commitSha.slice(0, 7)} 摘取到 ${destBranch}`;
+        outputMsg = switchedBranch
+          ? `已切换到 ${destBranch} 并将提交 ${commitSha.slice(0, 7)} 摘取到 ${destBranch}`
+          : `已将提交 ${commitSha.slice(0, 7)} 摘取到 ${destBranch}`;
         break;
       }
       case "abort_in_progress": {
@@ -1395,17 +1465,59 @@ export class GitWorkbenchEngine {
             `仍有 ${inProgress.conflictedFiles.length} 个冲突文件未标记解决：${inProgress.conflictedFiles.slice(0, 4).join(", ")}`
           );
         }
+        const origHeadRes = await runGit(repoRoot, ["rev-parse", "--verify", "--quiet", "ORIG_HEAD"], {
+          allowFailure: true
+        });
+        const undoBaseSha =
+          inProgress.kind === "rebase"
+            ? origHeadRes.code === 0
+              ? origHeadRes.stdout.trim()
+              : ""
+            : prevHeadSha || (origHeadRes.code === 0 ? origHeadRes.stdout.trim() : "");
         const subCmd =
           inProgress.kind === "rebase"
             ? ["rebase", "--continue"]
             : inProgress.kind === "merge"
-              ? ["merge", "--continue"]
+              ? ["commit", "--no-edit"]
               : ["cherry-pick", "--continue"];
-        const res = await runGit(repoRoot, ["-c", "core.editor=true", ...subCmd], { allowFailure: true });
+        const res = await runGit(repoRoot, ["-c", "core.editor=true", ...subCmd], {
+          allowFailure: true,
+          env: { ...process.env, GIT_EDITOR: ":" }
+        });
         if (res.code !== 0) {
-          const conflictRes = await buildConflictResult("继续操作");
+          const conflictRes = await buildConflictResult(
+            "继续操作",
+            inProgress.kind,
+            `${res.stdout}\n${res.stderr}`
+          );
           if (conflictRes) return conflictRes;
           throw new Error((res.stderr || res.stdout || "继续操作失败").trim());
+        }
+        const afterInProgress = await this.detectInProgressGitOp(repoRoot);
+        if (!afterInProgress.kind && undoBaseSha) {
+          const symAfter = await runGit(repoRoot, ["symbolic-ref", "--quiet", "--short", "HEAD"], {
+            allowFailure: true
+          });
+          const finishedBranch = symAfter.code === 0 ? symAfter.stdout.trim() : "";
+          const afterSha = await resolveFullSha("HEAD");
+          if (finishedBranch && afterSha && afterSha !== undoBaseSha) {
+            const kindLabel =
+              inProgress.kind === "rebase"
+                ? " Rebase "
+                : inProgress.kind === "merge"
+                  ? "合并"
+                  : " Cherry-pick ";
+            this.recordCanvasUndo(repoId, {
+              label: `撤销${kindLabel} (${finishedBranch})`,
+              action: inProgress.kind,
+              prevBranch: finishedBranch,
+              prevDetached: false,
+              prevHeadSha: undoBaseSha,
+              movedBranch: finishedBranch,
+              prevBranchSha: undoBaseSha,
+              resultSha: afterSha
+            });
+          }
         }
         outputMsg = "已完成合并/变基操作";
         break;
@@ -1692,13 +1804,19 @@ export class GitWorkbenchEngine {
       }
       case "stage_hunk": {
         const safePath = assertSafeRepoRelativePath(repoRoot, args.filePath || args.target || "");
-        await applyWorkingTreeHunk(repoRoot, safePath, args.hunkIndex ?? -1, "stage", runGit);
+        await applyWorkingTreeHunk(repoRoot, safePath, args.hunkIndex ?? -1, "stage", runGit, {
+          diffHash: args.diffHash,
+          expectedHeader: args.expectedHeader
+        });
         outputMsg = `已暂存 ${safePath} 的代码块 #${(args.hunkIndex ?? 0) + 1}`;
         break;
       }
       case "unstage_hunk": {
         const safePath = assertSafeRepoRelativePath(repoRoot, args.filePath || args.target || "");
-        await applyWorkingTreeHunk(repoRoot, safePath, args.hunkIndex ?? -1, "unstage", runGit);
+        await applyWorkingTreeHunk(repoRoot, safePath, args.hunkIndex ?? -1, "unstage", runGit, {
+          diffHash: args.diffHash,
+          expectedHeader: args.expectedHeader
+        });
         outputMsg = `已取消暂存 ${safePath} 的代码块 #${(args.hunkIndex ?? 0) + 1}`;
         break;
       }

@@ -63,9 +63,10 @@ export function buildCommitSearchGitArgs(filter: CommitSearchFilter): string[] {
     args.push("--branches", "--remotes", "--tags");
   }
 
+  args.push("--");
   const filePath = filter.filePath?.trim();
   if (filePath) {
-    args.push("--", filePath.replace(/\\/g, "/"));
+    args.push(filePath.replace(/\\/g, "/"));
   }
   return args;
 }
@@ -77,8 +78,10 @@ export function parseCommitSearchOutput(stdout: string): CommitSearchResultItem[
     if (!line) continue;
     const parts = line.split("\t");
     if (parts.length < 6) continue;
-    const [oid, parentsRaw, authorName, authorEmail, authoredAt, subject, refsRaw = ""] = parts;
+    const [oid, parentsRaw, authorName, authorEmail, authoredAt, ...rest] = parts;
     if (!oid) continue;
+    const refsRaw = parts.length >= 7 ? (rest.pop() ?? "") : "";
+    const subject = rest.join("\t") || "(无提交说明)";
     const refs = refsRaw
       .split(",")
       .map((r) => r.trim())
@@ -89,7 +92,7 @@ export function parseCommitSearchOutput(stdout: string): CommitSearchResultItem[
       authorName: authorName || "Unknown",
       authorEmail: authorEmail || "",
       authoredAt: authoredAt || "",
-      subject: subject || "(无提交说明)",
+      subject,
       refs
     });
   }
@@ -113,7 +116,14 @@ export async function searchLocalCommits(
   const res = await runGit(repoRoot, buildCommitSearchGitArgs(sanitizedFilter), {
     allowFailure: true
   });
-  let commits = res.code === 0 ? parseCommitSearchOutput(res.stdout) : [];
+  if (res.code !== 0) {
+    const errText = (res.stderr || res.stdout || "").trim();
+    if (/does not have any commits yet|your current branch .* does not have any commits/i.test(errText)) {
+      return { repoRoot: path.resolve(repoRoot), total: 0, truncated: false, commits: [] };
+    }
+    throw new Error(errText || "搜索提交失败");
+  }
+  let commits = parseCommitSearchOutput(res.stdout);
 
   // Allow direct SHA / SHA-prefix lookup when searching by hex token without extra filters.
   const qText = sanitizedFilter.text;

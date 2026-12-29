@@ -211,7 +211,21 @@ export async function inspectLocalPathData(
       const wtDir = path.join(dirs.commonDir, "worktrees");
       if (fs.existsSync(wtDir)) {
         const entries = fs.readdirSync(wtDir, { withFileTypes: true });
-        worktreeCount = 1 + entries.filter((e) => e.isDirectory()).length;
+        for (const entry of entries) {
+          if (!entry.isDirectory()) continue;
+          const metaDir = path.join(wtDir, entry.name);
+          const gitdirFile = path.join(metaDir, "gitdir");
+          try {
+            const raw = fs.readFileSync(gitdirFile, "utf8").trim();
+            if (!raw) continue;
+            const targetGitFile = path.isAbsolute(raw) ? raw : path.resolve(metaDir, raw);
+            if (fs.existsSync(targetGitFile) && fs.existsSync(path.dirname(targetGitFile))) {
+              worktreeCount += 1;
+            }
+          } catch {
+            // Skip broken/prunable worktree metadata entries.
+          }
+        }
       }
     }
   } catch {

@@ -1,6 +1,11 @@
 import { spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fsp from "node:fs/promises";
 import path from "node:path";
+
+function sha256Short(input: string | Buffer): string {
+  return crypto.createHash("sha256").update(input).digest("hex").slice(0, 16);
+}
 
 import type {
   DiffHunk,
@@ -241,6 +246,7 @@ export async function buildWorkingTreeFileDiff(
         mode,
         binary: false,
         truncated: false,
+        diffHash: "",
         fileHeader: [],
         hunks: [],
         rawPatch: ""
@@ -262,6 +268,7 @@ export async function buildWorkingTreeFileDiff(
         mode,
         binary: true,
         truncated,
+        diffHash: sha256Short(buf),
         fileHeader: [],
         hunks: [],
         rawPatch: ""
@@ -278,14 +285,16 @@ export async function buildWorkingTreeFileDiff(
       `+++ b/${safePath}`
     ];
     if (lines.length === 0) {
+      const rawPatch = header.join("\n") + "\n";
       return {
         path: safePath,
         mode,
         binary: false,
         truncated,
+        diffHash: sha256Short(rawPatch),
         fileHeader: header,
         hunks: [],
-        rawPatch: header.join("\n") + "\n"
+        rawPatch
       };
     }
     const added = lines.map((l) => `+${l}`);
@@ -300,6 +309,7 @@ export async function buildWorkingTreeFileDiff(
       mode,
       binary: false,
       truncated,
+      diffHash: sha256Short(rawPatch),
       fileHeader: parsed.fileHeader,
       hunks: parsed.hunks,
       rawPatch
@@ -328,6 +338,7 @@ export async function buildWorkingTreeFileDiff(
     mode,
     binary: parsed.binary,
     truncated,
+    diffHash: sha256Short(rawFull),
     fileHeader: parsed.fileHeader,
     hunks: parsed.hunks,
     rawPatch
@@ -339,7 +350,8 @@ export async function applyWorkingTreeHunk(
   filePath: string,
   hunkIndex: number,
   direction: "stage" | "unstage",
-  runGit: RunGitFn
+  runGit: RunGitFn,
+  options?: { diffHash?: string; expectedHeader?: string }
 ): Promise<void> {
   const safePath = assertSafeRepoRelativePath(repoRoot, filePath);
   if (!Number.isInteger(hunkIndex) || hunkIndex < 0) {
@@ -361,13 +373,34 @@ export async function applyWorkingTreeHunk(
   if (res.code !== 0) {
     throw new Error((res.stderr || res.stdout || "读取文件 Diff 失败").trim());
   }
-  const parsed = parseUnifiedDiffHunks(res.stdout || "");
+  const rawOut = res.stdout || "";
+  const currentDiffHash = sha256Short(rawOut);
+  if (options?.diffHash && options.diffHash !== currentDiffHash) {
+    throw new Error("文件差异已变化（可能刚暂存了其他代码块或文件已被修改），请刷新后重试");
+  }
+  const parsed = parseUnifiedDiffHunks(rawOut);
   if (parsed.binary) {
     throw new Error("二进制文件不支持按块暂存，请直接暂存或取消暂存整个文件");
+  }
+  if (direction === "stage" && parsed.hunks.length === 0) {
+    const statusRes = await runGit(
+      repoRoot,
+      ["--no-optional-locks", "--literal-pathspecs", "status", "--porcelain=v1", "--", safePath],
+      { allowFailure: true }
+    );
+    if (/^\?\? /m.test(statusRes.stdout || "")) {
+      throw new Error("未跟踪新文件不支持单块暂存，请使用整文件暂存");
+    }
   }
   const hunk = parsed.hunks[hunkIndex];
   if (!hunk) {
     throw new Error(`找不到索引为 ${hunkIndex} 的代码块（可能文件已变更，请刷新后重试）`);
+  }
+  if (
+    options?.expectedHeader &&
+    hunk.header.replace(/\r$/, "") !== options.expectedHeader.replace(/\r$/, "")
+  ) {
+    throw new Error("目标代码块位置已变化，请刷新后重试");
   }
   const patch = buildSingleHunkPatch(parsed.fileHeader, hunk);
   const applyArgs = [
