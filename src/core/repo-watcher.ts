@@ -89,6 +89,12 @@ export interface RepoVersionSnapshot {
   version: string;
 }
 
+export interface PrecomputedRepoVersionInputs {
+  branch?: string;
+  showRefOutput?: string;
+  statusPorcelainZ?: string;
+}
+
 export interface RepoWatchEvent {
   repoRoot: string;
   timestamp: number;
@@ -204,13 +210,25 @@ export async function resolveGitDirs(
 
 /**
  * Compute a lightweight repository version fingerprint (much cheaper than full `inspectLocalPath`).
+ * Callers that already executed `show-ref --head` or `status --porcelain=v1 -z --untracked-files=all`
+ * can pass them via `precomputed` to avoid spawning redundant git subprocesses while keeping
+ * an identical version hash.
  */
-export async function computeRepoVersion(repoRoot: string): Promise<RepoVersionSnapshot | undefined> {
+export async function computeRepoVersion(
+  repoRoot: string,
+  precomputed?: PrecomputedRepoVersionInputs
+): Promise<RepoVersionSnapshot | undefined> {
   const resolved = path.resolve(repoRoot);
   const [branchRes, refsRes, statusRes] = await Promise.all([
-    execGitQuiet(resolved, ["rev-parse", "--abbrev-ref", "HEAD"]),
-    execGitQuiet(resolved, ["show-ref", "--head"]),
-    execGitQuiet(resolved, ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"])
+    precomputed?.branch !== undefined
+      ? Promise.resolve({ code: 0, stdout: precomputed.branch })
+      : execGitQuiet(resolved, ["rev-parse", "--abbrev-ref", "HEAD"]),
+    precomputed?.showRefOutput !== undefined
+      ? Promise.resolve({ code: 0, stdout: precomputed.showRefOutput })
+      : execGitQuiet(resolved, ["show-ref", "--head"]),
+    precomputed?.statusPorcelainZ !== undefined
+      ? Promise.resolve({ code: 0, stdout: precomputed.statusPorcelainZ })
+      : execGitQuiet(resolved, ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"])
   ]);
   if (refsRes.code !== 0 && branchRes.code !== 0 && statusRes.code !== 0) {
     return undefined;

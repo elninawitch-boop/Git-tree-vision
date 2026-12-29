@@ -1,7 +1,7 @@
 {
   "name": "git-graph",
   "displayName": "Git Graph",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "交互式 Git 分支泳道树与远程 GitHub 提交/Diff 浏览器（融合 GIS-Info/web-git-graph 与 apigene/mcp-apps），支持任意切换本地目录、弹簧力反馈分支检出与新建分支。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

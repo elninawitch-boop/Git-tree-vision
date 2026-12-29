@@ -2,6 +2,35 @@
 
 All notable changes to **Git Tree Vision** are documented in this file.
 
+## [1.2.0] - 2026-12-29
+
+Working-tree file Diff & hunk-level staging, Git Worktree manager, repository commit search & canvas live quick filter, per-repository concurrency serialization, and automatic CI E2E.
+
+### Added
+
+- **Working-tree file Diff & hunk-level staging** (`src/core/worktree-diff.ts`, `src/ui/worktree-diff-ui.ts`, `src/ui/modals.ts`): upgraded the Commit modal to a responsive split-pane view showing live unstaged, staged, and untracked file diffs with line numbers and per-hunk `+ 暂存此块` / `− 取消暂存` actions (`git apply --cached` / `--reverse`), quick whole-file stage/unstage toggles, and a **Commit Staged (`仅提交已暂存`)** button (`stagedOnly: true`) that commits only indexed changes while keeping remaining unstaged edits intact.
+- **Git Worktree manager** (`src/core/worktree-ops.ts`, `src/ui/worktree-modal.ts`): added a toolbar `Worktree` modal (with live active worktree count badge) to list worktrees, create new linked worktrees (new `-b` branch, existing branch, or detached HEAD with sibling path suggestions), switch active workbench context in one click, remove linked worktrees safely (blocking main/current/unregistered paths), and prune stale records.
+- **Commit search & canvas live quick filter** (`src/core/commit-search.ts`, `src/ui/commit-search-modal.ts`, `src/ui/canvas.ts`): added `🔍 筛选` (`Ctrl+Shift+F`) full-history search by keyword/SHA prefix, author, relative file path, and branch/tag ref (using `--no-optional-locks`, `--literal-pathspecs`, `--fixed-strings`, and `--`), plus an in-place interactive canvas quick filter (`#ic-filter-input`) that highlights matches and dims non-matching nodes without re-rendering DOM or losing input focus.
+- **Shared strict Zod schemas** (`src/mcp-schemas.ts`): extracted `gitActionInputSchema` and `commitSearchFilterSchema` so `src/server.ts` and `src/server-http.ts` share identical strict validation with zero `z.any()`.
+- **Automated CI E2E** (`.github/workflows/ci.yml`, `e2e/smoke.mjs`, `e2e/cdp-driver.mjs`): enabled automatic headless Chrome E2E on `push` to `main`, `pull_request`, and `workflow_dispatch` with 10-minute job timeouts, `--disable-dev-shm-usage`, and 9 smoke checks covering hunk staging, Worktree modal, commit search, and canvas quick filter.
+
+### Security & Reliability
+
+- **Per-repository mutation serialization** (`src/core/repo-lock.ts`): added an in-process FIFO Promise queue combined with a cross-process atomic lock file (`<commonDir>/gtv-op.lock`, falling back to `<dataDir>/repo-locks/<hash>.lock`, with 5s heartbeat, stale-lock content verification, strict ownership release, and `AsyncLocalStorage` reentrancy guard) so concurrent mutating actions from multiple windows or OS processes never collide across branches.
+- **Pre-operation branch assertions & strict conflict detection** (`src/core/git-actions.ts`): `merge`, `rebase`, and `cherry_pick` verify `HEAD` is on the expected target branch right before execution and attempt clean branch recovery on non-conflict errors; `buildConflictResult` now requires both matching in-progress operation kind and real conflicted files or conflict output markers, eliminating false 0-file conflict banners.
+- **Hunk staging state anchoring** (`src/core/worktree-diff.ts`, `src/ui/modals.ts`): `WorkingTreeFileDiff` returns `diffHash`; `stage_hunk` / `unstage_hunk` verify `diffHash` and `expectedHeader` before applying patches to prevent stale-index mis-staging, paired with a modal-wide `hunkActionBusy` lock that disables all diff staging controls until refresh completes.
+
+### Fixed & Improved
+
+- **Conflict-resolved undo & `GIT_EDITOR=false` compatibility**: `continue_in_progress` records a `resultSha`-verified canvas undo entry from `ORIG_HEAD` upon completion, uses `git commit --no-edit` for merge continuation, and passes `GIT_EDITOR=":"` for rebase/cherry-pick so non-interactive hosts with `GIT_EDITOR=false` never fail.
+- **Commit search parsing & modal lifecycle**: fixed `parseCommitSearchOutput` when commit subjects contain literal tab characters, always appended `--` after refs and propagated non-zero git errors, cleared debounce timers on modal close, and labeled SHA checkout clearly as detached (`检出 (游离)`).
+- **Accurate `worktreeCount` & untracked hunk error**: `inspectLocalPathData` verifies each `.git/worktrees/<name>/gitdir` target exists on disk so deleted prunable worktrees do not inflate the toolbar badge; `applyWorkingTreeHunk` returns a dedicated error when invoked directly on an untracked file.
+- **Reduced subprocess overhead in `inspectLocalPathData`**: reused `-z --untracked-files=all` status, branch, and `show-ref` outputs inside `computeRepoVersion()` to eliminate redundant `git status` and `rev-parse` spawns while preserving byte-identical version fingerprints.
+
+### Distribution Note
+
+Prebuilt `dist/app.html`, `dist/server.mjs`, and `dist/cli.mjs` are committed with pure LF line endings for direct Antigravity plugin installation (`docs/install.md`) and standalone `npm run web` usage, verified reproducible on CI via `git diff --exit-code -- dist`.
+
 ## [1.1.0] - 2026-12-28
 
 Standalone localhost web workbench, live repository auto-refresh, searchable compact branch picker, modularized core/UI architecture, headless Chrome E2E smoke suite, and vendored Shadow DOM contract checks.

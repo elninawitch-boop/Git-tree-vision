@@ -18,16 +18,18 @@ Interactive Git branch graph, drag-and-drop Merge/Rebase preview canvas, Commit/
   - Adaptive 4-edge auto-scrolling while dragging near or past the viewport border.
   - `Shift+Click` (or the `双选操作` toolbar toggle) pairs two branches or commits across wide graphs without dragging.
   - Persistent undo stack (`撤销`) for canvas branch operations and an in-progress conflict bar for `--abort` / `--continue`, plus an AI conflict action that sends a structured conflict summary message to the host chat rather than modifying files directly.
-- **Commit, Push, and terminal launch**
-  - Commit modal lists modified, added, deleted, renamed, and untracked files (including non-ASCII paths via `git status --porcelain=v1 -z -uall`) with selective staging, Summary + Description fields, and `Ctrl+Enter` submit.
+- **Commit, hunk staging, Push, and terminal launch**
+  - Dual-pane Commit modal lists modified, added, deleted, renamed, and untracked files (including non-ASCII paths via `git status --porcelain=v1 -z -uall`) with a live side-by-side Diff preview, per-hunk `+ 暂存此块` / `− 取消暂存` staging (`git apply --cached`, anchored by `diffHash` + hunk header), quick whole-file stage/unstage toggles, **Commit Staged (`仅提交已暂存`)**, Summary + Description fields, and `Ctrl+Enter` submit.
   - Push button shows ahead count (`Push ↑N`) or first-push state (`Push (首次)`), runs `git push -u` when no upstream exists, warns on uncommitted changes, and retries HTTPS GitHub auth failures once using an ephemeral header from your saved token without writing to `.git/config`.
   - Clicking `>_ 终端` opens a native terminal window at the active working directory (`wt.exe` / `powershell.exe` on Windows, `Terminal` on macOS, common terminal emulators on Linux).
 
 ![Visual Commit and Push modal workflow](./assets/demo-commit-push.gif)
 
-- **History graph, branch picker, auto-refresh, and remote GitHub views**
+- **History graph, branch picker, Worktrees, search, auto-refresh, and remote GitHub views**
   - `<web-git-graph>` commit swimlane table with lane-colored description dots (`.lane-dot`), peeled annotated tags, branch filter, commit details drawer, and context menus for checkout, branch creation/deletion, Rich Diff, and attaching commit context to chat.
   - Compact searchable branch picker automatically replaces wide pill strips when a repository has more than 6 local branches, supporting `↑`/`↓`/`Enter`/`Esc` keyboard navigation, recent branch history, slashed-branch leaf highlighting, and remote branch filtering.
+  - **Git Worktree manager (`Worktree`)**: list active/prunable worktrees, create linked worktrees (`-b` new branch, existing branch, or detached HEAD), switch into any worktree in one click, safely remove linked worktrees, and run `git worktree prune`.
+  - **Commit search & canvas quick filter**: open `🔍 筛选` (`Ctrl+Shift+F`) to filter full repository history by keyword/SHA, author, relative file path, and branch/tag scope; or type in the interactive canvas filter box to highlight matching commits and dim unrelated nodes in real time.
   - Live auto-refresh across both modes: a debounced `.git` and bounded working-tree watcher (`src/core/repo-watcher.ts`) hashes dirty-file metadata and content changes to push authenticated SSE events (`GET /api/events`) in standalone mode, or serves lightweight `app_poll_state` polling in MCP mode.
   - Switch between pure black (`#000000`) and pure white (`#ffffff`) themes, with optional under-damped spring press feedback and click sound (`力反馈` / `静音`).
   - Remote GitHub tab combines a swimlane graph, paginated commit feed, and line-numbered Hunk Diff viewer (`Base...Head` or single commit).
@@ -40,13 +42,14 @@ The core engine has zero dependency on MCP or IDE APIs:
 
 ```text
 src/core/git-actions.ts     Platform-agnostic GitWorkbenchEngine (JSON in, JSON out) + EngineContext seam
-src/core/*                  Focused core modules (repo-inspect, repo-watcher, canvas-data, token-store, github-client, types)
+src/core/*                  Focused core modules (repo-inspect, repo-watcher, repo-lock, worktree-diff, worktree-ops, commit-search, canvas-data, token-store, github-client, types)
+src/mcp-schemas.ts          Shared strict Zod schemas (zero z.any()) used by both MCP and HTTP servers
 src/server.ts               Thin Antigravity MCP adapter (8 registered tools, incl. app_poll_state)
 src/server-http.ts          Hardened localhost HTTP workbench server & authenticated SSE (/api/rpc, /api/events)
 src/cli.ts                  Standalone CLI launcher (`npm run web` -> dist/cli.mjs)
 src/ui/transport.ts         Host Transport interface (MCP App, VS Code Webview, HTTP RPC)
-src/ui/app.ts & ui/*        Workbench shell, modals, branch-picker, graph-providers, tactile Shadow DOM contract
-src/ui/canvas*.ts           Interactive DAG canvas, lane layout, edge auto-scroll, SVG preview modals
+src/ui/app.ts & ui/*        Workbench shell, modals, worktree-diff-ui, worktree-modal, commit-search-modal, branch-picker, graph-providers, tactile Shadow DOM contract
+src/ui/canvas*.ts           Interactive DAG canvas, lane layout, live quick filter, edge auto-scroll, SVG preview modals
 ```
 
 Core and UI modules (`src/core/*` and `src/ui/*`) call `transport.invoke(...)` and stay strictly decoupled from MCP/Zod (enforced by `test/security-ui.test.mjs`). `dist/cli.mjs` (`npm run web` / `node dist/cli.mjs`) runs the standalone local HTTP server via `HttpStandaloneTransport`; `VsCodeWebviewTransport` is a prepared adapter without a VS Code extension host in this repository yet.
@@ -55,7 +58,7 @@ Core and UI modules (`src/core/*` and `src/ui/*`) call `transport.invoke(...)` a
 
 - Git operations run non-interactively (`GIT_TERMINAL_PROMPT=0`). If SSH keys or Git Credential Manager are not already set up, configure a GitHub token inside the remote tab or use `>_ 终端` to sign in manually.
 - Force push is omitted; non-fast-forward rejections prompt you to pull first.
-- Canvas undo (`撤销`) verifies the target branch tip still matches the SHA recorded right after the operation; it refuses automatic rollback if new commits were added later, the branch was deleted/renamed, or the entry is a legacy entry without `resultSha`.
+- Canvas undo (`撤销`) verifies the target branch tip still matches the SHA recorded right after the operation; it refuses automatic rollback if new commits were added later, the branch was deleted/renamed, or the entry is a legacy entry without `resultSha`. Mutating Git actions are serialized per repository (in-process queue + cross-process `gtv-op.lock`) and hunk staging verifies `diffHash` + hunk header before applying patches.
 - GitHub API calls without a token are limited to 60 requests/hour; a token raises the limit to 5,000/hour and enables private repositories. **Tokens are not written to disk by default**: a token entered in the Token dialog lives in memory for the current session only. The plugin also reuses credentials you already have, in this order: `GITHUB_TOKEN` environment variable → `gh auth token` (GitHub CLI) → the Git credential helper (Git Credential Manager / Keychain / libsecret). Only when you tick "Remember on this machine" in the dialog is the token stored in `secrets.json` inside the local plugin data directory (outside the repository, user-only file permissions); it is never written to `state.json`.
 - Automatic remote slug matching (`extractGitHubSlug`) only recognizes `github.com` URLs; self-hosted GitHub Enterprise domains are not auto-detected.
 - On Windows, Antigravity's plugin scanner skips NTFS directory junctions (`mklink /J`). Use a real directory copy instead.

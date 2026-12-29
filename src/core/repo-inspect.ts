@@ -103,7 +103,7 @@ export async function inspectLocalPathData(
   state.recentPaths = pushRecentPathOrRemote(state.recentPaths, repoRoot);
   ctx.saveState();
 
-  const [symHead, headRev, headsRes, remotesRefRes, tagsRes, remoteVRes, statusRes, stashRes, versionSnap] = await Promise.all([
+  const [symHead, headRev, headsRes, remotesRefRes, tagsRes, remoteVRes, statusRes, stashRes, showRefRes] = await Promise.all([
     ctx.runGit(repoRoot, ["symbolic-ref", "--quiet", "--short", "HEAD"], { allowFailure: true }),
     ctx.runGit(repoRoot, ["rev-parse", "--verify", "HEAD"], { allowFailure: true }),
     ctx.runGit(
@@ -127,9 +127,9 @@ export async function inspectLocalPathData(
       { allowFailure: true }
     ),
     ctx.runGit(repoRoot, ["remote", "-v"], { allowFailure: true }),
-    ctx.runGit(repoRoot, ["--no-optional-locks", "status", "--porcelain=v1", "-uall"], { allowFailure: true }),
+    ctx.runGit(repoRoot, ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"], { allowFailure: true }),
     ctx.runGit(repoRoot, ["stash", "list"], { allowFailure: true }),
-    computeRepoVersion(repoRoot)
+    ctx.runGit(repoRoot, ["show-ref", "--head"], { allowFailure: true })
   ]);
 
   const headSha = headRev.code === 0 ? headRev.stdout.trim() : undefined;
@@ -191,18 +191,29 @@ export async function inspectLocalPathData(
   let staged = 0;
   let modified = 0;
   let untracked = 0;
-  for (const line of statusRes.stdout.split("\n")) {
-    if (line.length < 2) continue;
-    const x = line[0];
-    const y = line[1];
+  const statusTokens = statusRes.stdout.split("\0");
+  for (let i = 0; i < statusTokens.length; i++) {
+    const entry = statusTokens[i];
+    if (!entry || entry.length < 4) continue;
+    const x = entry[0];
+    const y = entry[1];
     if (x === "?" && y === "?") {
       untracked++;
     } else {
       if (x !== " " && x !== "?") staged++;
       if (y !== " " && y !== "?") modified++;
     }
+    if ((x === "R" || y === "R" || x === "C" || y === "C") && i + 1 < statusTokens.length) {
+      i++;
+    }
   }
   const stashCount = stashRes.stdout.split("\n").map((s) => s.trim()).filter(Boolean).length;
+
+  const versionSnap = await computeRepoVersion(repoRoot, {
+    branch: headRev.code === 0 ? symName || "HEAD" : "HEAD",
+    showRefOutput: showRefRes.code === 0 ? showRefRes.stdout : "",
+    statusPorcelainZ: statusRes.code === 0 ? statusRes.stdout : ""
+  });
 
   let worktreeCount = 1;
   try {

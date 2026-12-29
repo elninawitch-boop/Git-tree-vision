@@ -1,6 +1,6 @@
 {
   "name": "git-tree-vision",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Interactive Git Graph & Sidebar Workbench for Antigravity MCP Apps",
   "private": true,
   "type": "module",

@@ -136,12 +136,14 @@ export class RepoOperationLock {
     const startedAt = Date.now();
     const myToken = `${process.pid}:${crypto.randomUUID()}`;
     let lockContent = "";
+    let consecutivePermErrors = 0;
 
     for (;;) {
       let fd: number | undefined;
       try {
         fs.mkdirSync(path.dirname(activeLockFile), { recursive: true });
         fd = fs.openSync(activeLockFile, "wx", 0o600);
+        consecutivePermErrors = 0;
         lockContent = JSON.stringify({ token: myToken, pid: process.pid, createdAt: Date.now() });
         try {
           fs.writeFileSync(fd, lockContent, "utf8");
@@ -170,9 +172,30 @@ export class RepoOperationLock {
           (code === "EACCES" || code === "EROFS" || code === "ENOENT")
         ) {
           activeLockFile = fallbackLockFile;
+          consecutivePermErrors = 0;
+          continue;
+        }
+        // Windows NTFS returns EPERM/EBUSY (STATUS_DELETE_PENDING) when another process
+        // just unlinked the lock file while a third process is reading/opening it.
+        if (code === "EPERM" || code === "EBUSY") {
+          consecutivePermErrors += 1;
+          if (
+            consecutivePermErrors >= 10 &&
+            activeLockFile !== fallbackLockFile &&
+            !fs.existsSync(activeLockFile)
+          ) {
+            activeLockFile = fallbackLockFile;
+            consecutivePermErrors = 0;
+            continue;
+          }
+          if (Date.now() - startedAt >= REPO_LOCK_MAX_WAIT_MS) {
+            throw err;
+          }
+          await sleepAsync(REPO_LOCK_RETRY_BASE_MS + Math.floor(Math.random() * 25));
           continue;
         }
         if (code !== "EEXIST") throw err;
+        consecutivePermErrors = 0;
 
         const snapshot = readLockSnapshot(activeLockFile, Date.now());
         if (!snapshot) {

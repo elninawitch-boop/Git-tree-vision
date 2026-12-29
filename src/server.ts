@@ -48,7 +48,7 @@ const engine = new GitWorkbenchEngine(resolvedDataDir);
 // Create MCP Server (Thin Adapter over platform-agnostic GitWorkbenchEngine)
 const server = new McpServer({
   name: "git-graph",
-  version: "1.1.0"
+  version: "1.2.0"
 });
 
 const RESOURCE_UI_META = {

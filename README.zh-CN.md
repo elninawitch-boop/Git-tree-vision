@@ -18,16 +18,18 @@
   - 拖拽贴近或越过画布四边时自动平滑滚屏，实时更新虚线连线与磁吸高亮。
   - 支持 `Shift+点击` 或工具栏「`双选操作`」跨屏配对两个分支/提交，不用长距离拖拽。
   - 提供画布操作撤销栈（`撤销`）与冲突状态条（`--abort` / `--continue`）；其中 AI 协助按钮仅向宿主对话发送结构化的冲突摘要消息，不会直接修改文件。
-- **可视化 Commit、Push 与直开终端**
-  - 提交弹窗通过 `git status --porcelain=v1 -z -uall` 列出修改、新增、删除、重命名与未跟踪文件（支持中文文件名），支持勾选部分提交、填写 Summary/Description、`Ctrl+Enter` 提交。
+- **可视化 Commit、按块暂存、Push 与直开终端**
+  - 双栏提交弹窗通过 `git status --porcelain=v1 -z -uall` 列出修改、新增、删除、重命名与未跟踪文件（支持中文文件名），右侧实时预览未暂存 / 已暂存 / 未跟踪文件 Diff，支持按块「`+ 暂存此块` / `− 取消暂存`」（带 `diffHash` 与块头一致性校验）、整文件快捷暂存、**「仅提交已暂存」**（`stagedOnly`）、Summary/Description 及 `Ctrl+Enter` 提交。
   - `Push` 按钮提示领先提交数（`Push ↑N`）或首次推送（`Push (首次)`）；无上游分支时自动带 `-u`；工作区有未提交改动时给出提醒；HTTPS GitHub 推送遇认证失败时可临时用已保存 Token 注入请求头重试（不写入 `.git/config`）。
   - 点击「`>_ 终端`」直接唤起系统终端并定位到当前工作区（Windows 优先 `wt.exe` 启动 PowerShell，macOS 启动 Terminal，Linux 自动匹配常见终端）。
 
 ![可视化 Commit 与 Push 流程演示](./assets/demo-commit-push.gif)
 
-- **历史列表、分支选择器、自动刷新与远程 GitHub**
+- **历史列表、分支选择器、Worktree、搜索、自动刷新与远程 GitHub**
   - `<web-git-graph>` 泳道提交表内置泳道色圆点（`.lane-dot`）与附注标签剥离（Annotated Tag 直指目标 Commit），支持分支筛选、提交详情、右键菜单（检出、新建/删除分支、Rich Diff、附加提交上下文给对话）。
   - 本地分支超过 6 个时自动切换为紧凑可搜索分支选择器，支持 `↑`/`↓`/`Enter`/`Esc` 键盘导航、最近分支记录、斜杠分支末段高亮，并合并远程分支检索。
+  - **Git Worktree 管理（`Worktree`）**：查看所有工作树与数量角标，创建新分支（`-b`）、已有分支或游离 HEAD 工作树，一键切换打开，安全移除（保护主工作区与当前工作区）及 `prune` 清理失效记录。
+  - **提交搜索与画布快筛**：点击「`🔍 筛选`」或按 `Ctrl+Shift+F` 按关键字/SHA、作者、相对路径与分支范围搜索全库提交；交互画布工具栏亦内置实时筛选框，高亮命中节点并淡化无关提交。
   - 双模式实时自动刷新：`src/core/repo-watcher.ts` 对 `.git` 与受限范围的工作区文件变更做防抖监听，并混入脏文件元数据与内容短哈希，在独立网页版通过鉴权 SSE（`GET /api/events`）实时推送，在宿主模式下通过轻量 `app_poll_state` 轮询同步。
   - 纯黑（`#000000`）与纯白（`#ffffff`）双主题一键切换，自带欠阻尼弹簧按压动效与低频触感反馈（`力反馈` / `静音`）。
   - 远程 GitHub 视图整合泳道分支树、分页提交卡片流与带行号 Hunk Diff（单提交或 `Base...Head` 对比）。
@@ -40,13 +42,14 @@
 
 ```text
 src/core/git-actions.ts     平台无关的 GitWorkbenchEngine（输入 JSON，输出 JSON）与 EngineContext 接缝
-src/core/*                  核心拆分模块（repo-inspect、repo-watcher、canvas-data、token-store、github-client、types）
+src/core/*                  核心拆分模块（repo-inspect、repo-watcher、repo-lock、worktree-diff、worktree-ops、commit-search、canvas-data、token-store、github-client、types）
+src/mcp-schemas.ts          共享严格 Zod Schema（零 z.any()），同时供 MCP 与 HTTP 服务端复用
 src/server.ts               超薄 Antigravity MCP 适配层（注册 8 个工具，含 app_poll_state）
 src/server-http.ts          加固本机 HTTP 工作台服务端与鉴权 SSE（/api/rpc、/api/events）
 src/cli.ts                  独立网页版 CLI 入口（`npm run web` -> dist/cli.mjs）
 src/ui/transport.ts         前端 Transport 抽象层（MCP App / VS Code Webview / HTTP RPC）
-src/ui/app.ts 与 ui/*       工作台壳、弹窗、分支选择器、图谱数据适配与 Shadow DOM 契约守卫（tactile.ts）
-src/ui/canvas*.ts           交互画布、泳道布局、四向靠边自动滚屏、SVG 动画预演弹窗
+src/ui/app.ts 与 ui/*       工作台壳、弹窗、worktree-diff-ui、worktree-modal、commit-search-modal、分支选择器、图谱数据适配与 Shadow DOM 契约守卫（tactile.ts）
+src/ui/canvas*.ts           交互画布、泳道布局、实时快筛、四向靠边自动滚屏、SVG 动画预演弹窗
 ```
 
 `src/core/*` 与 `src/ui/*` 仅通过 `transport.invoke(...)` 通信，完全不导入 `@modelcontextprotocol/` 或 `zod`（由 `test/security-ui.test.mjs` 守卫）。`dist/cli.mjs`（`npm run web` / `node dist/cli.mjs`）已内置基于 `HttpStandaloneTransport` 的独立本地 HTTP 服务；`VsCodeWebviewTransport` 为预留适配器（本仓库暂未包含 VS Code 扩展宿主）。
@@ -55,7 +58,7 @@ src/ui/canvas*.ts           交互画布、泳道布局、四向靠边自动滚�
 
 - 后端 Git 命令默认非交互执行（`GIT_TERMINAL_PROMPT=0`）。若系统尚未配置 SSH Key 或 Git Credential Manager，请在远程页配置 GitHub Token，或点「`>_ 终端`」手动登录一次。
 - 默认不提供 `force push`；遇到 `non-fast-forward` 拒绝时提示先 Pull。
-- 画布撤销（`撤销`）会校验目标分支尖端是否仍等于操作完成后记录的 `resultSha`；若操作后又有新提交、分支已被删除或重命名，或是缺少 `resultSha` 的旧版撤销记录，都会拒绝自动回退以防误丢提交。
+- 画布撤销（`撤销`）会校验目标分支尖端是否仍等于操作完成后记录的 `resultSha`；若操作后又有新提交、分支已被删除或重命名，或是缺少 `resultSha` 的旧版撤销记录，都会拒绝自动回退以防误丢提交。同一仓库的变更类 Git 操作均受进程内队列与跨进程 `gtv-op.lock` 串行保护，按块暂存亦校验 `diffHash` 与块头一致性。
 - 未配置 GitHub Token 时 API 限额为 60 次/小时；配置后提升至 5000 次/小时并可浏览私有仓库。**Token 默认不落盘**：在「Token」弹窗中填写的 token 只保存在内存里，仅当前会话有效。插件也会按以下顺序自动复用系统中已有的凭据：`GITHUB_TOKEN` 环境变量 → `gh auth token`（GitHub CLI）→ Git 凭据管理器（GCM / Keychain / libsecret）。只有在弹窗中勾选「记住到本机」时才会写入本机插件数据目录的 `secrets.json`（不进仓库、仅当前用户可读），且永远不会写入 `state.json`。
 - 自动远程 slug 识别（`extractGitHubSlug`）仅支持 `github.com` 地址，不自动识别自托管的 GitHub Enterprise 域名。
 - 在 Windows 上，Antigravity 插件扫描器会跳过 NTFS 目录联接（`mklink /J`），请使用真实目录复制。

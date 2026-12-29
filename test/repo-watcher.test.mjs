@@ -288,4 +288,43 @@ describe("Task 2.2 RepoWatcher & version fingerprint", () => {
       envB.cleanup();
     }
   });
+
+  it("produces byte-identical version when reusing precomputed branch/refs/status outputs (Task 1.3)", async () => {
+    const env = createTempRepo();
+    try {
+      // 1. Clean normal branch
+      const directClean = await computeRepoVersion(env.repo);
+      const reusedClean = await computeRepoVersion(env.repo, {
+        branch: "main",
+        showRefOutput: git(env.repo, ["show-ref", "--head"]),
+        statusPorcelainZ: git(env.repo, ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"])
+      });
+      assert.equal(reusedClean?.version, directClean?.version);
+
+      // 2. Dirty tracked + untracked files
+      fs.writeFileSync(path.join(env.repo, "README.md"), "# Changed\n", "utf8");
+      fs.writeFileSync(path.join(env.repo, "extra.txt"), "new\n", "utf8");
+      const directDirty = await computeRepoVersion(env.repo);
+      const reusedDirty = await computeRepoVersion(env.repo, {
+        branch: "main",
+        showRefOutput: git(env.repo, ["show-ref", "--head"]),
+        statusPorcelainZ: git(env.repo, ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"])
+      });
+      assert.equal(reusedDirty?.version, directDirty?.version);
+      assert.equal(reusedDirty?.workingTreeTotal, 2);
+
+      // 3. Detached HEAD
+      const headSha = git(env.repo, ["rev-parse", "HEAD"]).trim();
+      git(env.repo, ["checkout", "--detach", headSha]);
+      const directDetached = await computeRepoVersion(env.repo);
+      const reusedDetached = await computeRepoVersion(env.repo, {
+        branch: "HEAD",
+        showRefOutput: git(env.repo, ["show-ref", "--head"]),
+        statusPorcelainZ: git(env.repo, ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"])
+      });
+      assert.equal(reusedDetached?.version, directDetached?.version);
+    } finally {
+      env.cleanup();
+    }
+  });
 });
