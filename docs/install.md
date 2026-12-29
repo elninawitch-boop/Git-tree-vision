@@ -8,6 +8,8 @@
 
 This guide covers installing, updating, uninstalling, and troubleshooting **Git Tree Vision** for Google Antigravity on Windows, macOS, and Linux.
 
+> **One-click Windows installer:** download/clone this repository and double-click **`一键安装.bat`** (powered by `scripts/install.ps1`). It checks Node.js 22+ and Git, copies runtime files as a real directory (replacing any NTFS junction), and verifies the installation.
+>
 > **Want an AI assistant to install it?** Open a new conversation in Antigravity and send this line:
 >
 > ```text
@@ -112,6 +114,8 @@ Optional: remove saved recent paths and GitHub token under `%USERPROFILE%\.gemin
 
 本指南包含在 Windows、macOS、Linux 上安装、更新、卸载与排查 **Git Tree Vision**（Antigravity 插件）的完整步骤。
 
+> **Windows 一键安装**：克隆或解压本仓库后，直接双击根目录的 **`一键安装.bat`**（调用 `scripts/install.ps1`），自动检查 Node.js 22+ 与 Git、以真实目录复制运行时文件（自动避开 `mklink /J` 坑）并校验安装结果；卸载可执行 `.\scripts\install.ps1 -Uninstall`。
+>
 > **想让 AI 代装？** 在 Antigravity 里新开一个对话，发这句话给它：
 >
 > ```text
