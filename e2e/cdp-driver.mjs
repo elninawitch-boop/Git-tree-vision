@@ -23,6 +23,7 @@ export function findChromeExecutable() {
     );
   } else {
     candidates.push(
+      "/usr/bin/google-chrome-stable",
       "/usr/bin/google-chrome",
       "/usr/bin/chromium",
       "/usr/bin/chromium-browser"
@@ -50,6 +51,7 @@ export async function launchHeadlessBrowser(options = {}) {
     "--no-sandbox",
     "--disable-crash-reporter",
     "--disable-gpu",
+    "--disable-dev-shm-usage",
     "--no-first-run",
     "--no-default-browser-check",
     "--disable-background-networking",

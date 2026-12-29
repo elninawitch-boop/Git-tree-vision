@@ -12,7 +12,10 @@ export const LOCAL_GRAPH_OP_NAMES = [
   "diff",
   "rich_diff",
   "canvas_data",
-  "status_files"
+  "status_files",
+  "worktree_diff",
+  "worktrees",
+  "search_commits"
 ] as const;
 
 export type LocalGraphOpName = (typeof LOCAL_GRAPH_OP_NAMES)[number];
@@ -35,7 +38,14 @@ export const GIT_ACTION_NAMES = [
   "init",
   "commit",
   "push",
-  "open_terminal"
+  "open_terminal",
+  "stage_file",
+  "unstage_file",
+  "stage_hunk",
+  "unstage_hunk",
+  "worktree_add",
+  "worktree_remove",
+  "worktree_prune"
 ] as const;
 
 export type GitActionName = (typeof GIT_ACTION_NAMES)[number];
@@ -128,6 +138,74 @@ export interface WorkingTreeStatusSnapshot {
   files: WorkingTreeFileItem[];
 }
 
+export interface DiffHunkLine {
+  type: "context" | "add" | "del" | "meta";
+  content: string;
+  oldLine?: number;
+  newLine?: number;
+}
+
+export interface DiffHunk {
+  index: number;
+  header: string;
+  oldStart: number;
+  oldCount: number;
+  newStart: number;
+  newCount: number;
+  lines: DiffHunkLine[];
+  rawLines: string[];
+}
+
+export interface WorkingTreeFileDiff {
+  path: string;
+  origPath?: string;
+  mode: "unstaged" | "staged" | "untracked";
+  binary: boolean;
+  truncated: boolean;
+  fileHeader: string[];
+  hunks: DiffHunk[];
+  rawPatch: string;
+}
+
+export interface GitWorktreeItem {
+  path: string;
+  headSha: string;
+  branch?: string;
+  detached: boolean;
+  bare: boolean;
+  locked: boolean;
+  lockReason?: string;
+  prunable: boolean;
+  pruneReason?: string;
+  isMain: boolean;
+  isCurrent: boolean;
+}
+
+export interface CommitSearchFilter {
+  text?: string;
+  author?: string;
+  filePath?: string;
+  ref?: string;
+  limit?: number;
+}
+
+export interface CommitSearchResultItem {
+  oid: string;
+  parents: string[];
+  authorName: string;
+  authorEmail: string;
+  authoredAt: string;
+  subject: string;
+  refs: string[];
+}
+
+export interface CommitSearchResponse {
+  repoRoot: string;
+  total: number;
+  truncated: boolean;
+  commits: CommitSearchResultItem[];
+}
+
 export interface RemoteBranchItem {
   name: string;
   sha: string;
@@ -148,6 +226,7 @@ export interface RepoInspection {
   tags?: Array<{ name: string; sha: string }>;
   remotes?: Array<{ name: string; url: string; githubSlug?: string }>;
   workingTree?: { staged: number; modified: number; untracked: number; total: number; stashCount: number };
+  worktreeCount?: number;
   repoVersion?: string;
   childGitRepos?: Array<{ name: string; path: string }>;
   error?: string;
@@ -210,6 +289,8 @@ export interface LocalGraphOpArgs {
   path?: string;
   context?: number;
   limit?: number;
+  diffMode?: "unstaged" | "staged" | "untracked";
+  filter?: CommitSearchFilter;
 }
 
 export interface GitActionArgs {
@@ -225,6 +306,11 @@ export interface GitActionArgs {
   description?: string;
   files?: string[];
   stageAll?: boolean;
+  stagedOnly?: boolean;
+  filePath?: string;
+  hunkIndex?: number;
+  worktreePath?: string;
+  createBranch?: boolean;
   remote?: string;
   setUpstream?: boolean;
 }

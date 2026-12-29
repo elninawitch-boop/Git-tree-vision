@@ -59,6 +59,7 @@ export interface CanvasCallbacks {
   onOpenModal: (html: string, bind: (modalEl: HTMLElement, close: () => void) => void) => void;
   onShowToast: (msg: string, isError?: boolean) => void;
   onCompareCommits?: (baseSha: string, headSha: string) => void;
+  onOpenCommitSearch?: (initialText?: string) => void;
 }
 
 export class InteractiveGitCanvas {
@@ -66,6 +67,7 @@ export class InteractiveGitCanvas {
   private selectedOid: string | null = null;
   private data: CanvasData | null = null;
   private lastLayout: ReturnType<typeof layoutCanvasGraph> | null = null;
+  private filterQuery = "";
   private pairMode = false;
   private pairSource: {
     kind: "branch" | "commit";
@@ -199,7 +201,8 @@ export class InteractiveGitCanvas {
       selectedOid: this.selectedOid,
       pairMode: this.pairMode,
       pairSource: this.pairSource,
-      canAskAiConflict: !this.callbacks.canAskAiConflict || this.callbacks.canAskAiConflict()
+      canAskAiConflict: !this.callbacks.canAskAiConflict || this.callbacks.canAskAiConflict(),
+      filterQuery: this.filterQuery
     });
 
     const viewport = this.container.querySelector<HTMLElement>("#ic-viewport")!;
@@ -219,6 +222,69 @@ export class InteractiveGitCanvas {
     const ghostTether = this.container.querySelector<SVGPathElement>("#ic-ghost-tether")!;
 
     // Toolbar controls
+    const filterInput = this.container.querySelector<HTMLInputElement>("#ic-filter-input");
+    const filterCount = this.container.querySelector<HTMLElement>("#ic-filter-count");
+    const applyCanvasFilter = () => {
+      const q = this.filterQuery.trim().toLowerCase();
+      const anchors = this.container.querySelectorAll<HTMLElement>(".ic-node-anchor");
+      if (!q) {
+        anchors.forEach((a) => {
+          a.classList.remove("is-filter-dim", "is-filter-match");
+        });
+        if (filterCount) filterCount.hidden = true;
+        return;
+      }
+      const commitMap = new Map(data.commits.map((c) => [c.oid, c]));
+      const refsBySha = new Map<string, string[]>();
+      const addRef = (sha: string, name: string) => {
+        const list = refsBySha.get(sha) ?? [];
+        list.push(name);
+        refsBySha.set(sha, list);
+      };
+      for (const b of data.localBranches) addRef(b.sha, b.name);
+      for (const r of data.remoteBranches) addRef(r.sha, r.name);
+      for (const t of data.tags) addRef(t.sha, t.name);
+
+      let matched = 0;
+      let total = 0;
+      anchors.forEach((a) => {
+        const oid = a.dataset.nodeOid || "";
+        if (oid === "__WORKTREE__") {
+          a.classList.add("is-filter-dim");
+          a.classList.remove("is-filter-match");
+          return;
+        }
+        total += 1;
+        const c = commitMap.get(oid);
+        const refs = refsBySha.get(oid) ?? [];
+        const hay = [
+          oid,
+          c?.subject || "",
+          c?.authorName || "",
+          c?.authorEmail || "",
+          ...refs
+        ]
+          .join("\n")
+          .toLowerCase();
+        const isHit = hay.includes(q);
+        a.classList.toggle("is-filter-match", isHit);
+        a.classList.toggle("is-filter-dim", !isHit);
+        if (isHit) matched += 1;
+      });
+      if (filterCount) {
+        filterCount.textContent = `${matched}/${total}`;
+        filterCount.hidden = false;
+      }
+    };
+    filterInput?.addEventListener("input", () => {
+      this.filterQuery = filterInput.value;
+      applyCanvasFilter();
+    });
+    this.container.querySelector("#ic-filter-deep")?.addEventListener("click", () => {
+      this.callbacks.onOpenCommitSearch?.(this.filterQuery.trim());
+    });
+    applyCanvasFilter();
+
     this.container.querySelector("#ic-pair-mode-btn")?.addEventListener("click", () => {
       triggerForceFeedback("press");
       this.pairMode = !this.pairMode;

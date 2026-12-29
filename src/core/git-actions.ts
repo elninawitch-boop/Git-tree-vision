@@ -11,10 +11,29 @@ import type { GitHubGitGraphProvider } from "@web-git-graph/web/providers/github
 import type { GitGraphRevision } from "@web-git-graph/protocol";
 import { buildLocalCanvasData } from "./canvas-data";
 import {
+  buildCommitSearchGitArgs,
+  parseCommitSearchOutput,
+  searchLocalCommits
+} from "./commit-search";
+import {
   createGitHubProvider,
   fetchGitHubApi,
   normalizeGitHubSlug
 } from "./github-client";
+import {
+  applyWorkingTreeHunk,
+  assertSafeRepoRelativePath,
+  buildSingleHunkPatch,
+  buildWorkingTreeFileDiff,
+  parseUnifiedDiffHunks
+} from "./worktree-diff";
+import {
+  addWorktree,
+  listWorktrees,
+  parseWorktreeListPorcelain,
+  pruneWorktrees,
+  removeWorktree
+} from "./worktree-ops";
 import {
   browseDirectories as browseLocalDirectories,
   buildLocalRichDiff,
@@ -35,6 +54,11 @@ import {
   LOCAL_GRAPH_OP_NAMES,
   REMOTE_GITHUB_OP_NAMES,
   type CanvasUndoEntry,
+  type CommitSearchFilter,
+  type CommitSearchResponse,
+  type CommitSearchResultItem,
+  type DiffHunk,
+  type DiffHunkLine,
   type DirectoryEntry,
   type DirectoryListing,
   type EngineContext,
@@ -43,6 +67,7 @@ import {
   type GitActionPayload,
   type GitActionResult,
   type GithubTokenSource,
+  type GitWorktreeItem,
   type InitialBundleOverrides,
   type InProgressGitOp,
   type LocalBranchItem,
@@ -56,6 +81,7 @@ import {
   type RepoInspection,
   type WorkbenchBundle,
   type WorkbenchState,
+  type WorkingTreeFileDiff,
   type WorkingTreeFileItem,
   type WorkingTreeStatusSnapshot
 } from "./types";
@@ -65,8 +91,18 @@ export {
   GIT_ACTION_NAMES,
   LOCAL_GRAPH_OP_NAMES,
   REMOTE_GITHUB_OP_NAMES,
+  buildCommitSearchGitArgs,
+  buildSingleHunkPatch,
   normalizeGitHubSlug,
+  parseCommitSearchOutput,
+  parseUnifiedDiffHunks,
+  parseWorktreeListPorcelain,
   type CanvasUndoEntry,
+  type CommitSearchFilter,
+  type CommitSearchResponse,
+  type CommitSearchResultItem,
+  type DiffHunk,
+  type DiffHunkLine,
   type DirectoryEntry,
   type DirectoryListing,
   type EngineContext,
@@ -75,6 +111,7 @@ export {
   type GitActionPayload,
   type GitActionResult,
   type GithubTokenSource,
+  type GitWorktreeItem,
   type InitialBundleOverrides,
   type InProgressGitOp,
   type LocalBranchItem,
@@ -89,6 +126,7 @@ export {
   type RepoVersionSnapshot,
   type WorkbenchBundle,
   type WorkbenchState,
+  type WorkingTreeFileDiff,
   type WorkingTreeFileItem,
   type WorkingTreeStatusSnapshot
 };
@@ -956,6 +994,29 @@ export class GitWorkbenchEngine {
         result = await this.buildWorkingTreeStatus(repoPath);
         break;
       }
+      case "worktree_diff": {
+        const repoPath = this.state.repoIdMap[args.repositoryId] || args.repoPath?.trim();
+        if (!repoPath) throw new Error("未注册的本地仓库 ID");
+        result = await buildWorkingTreeFileDiff(
+          repoPath,
+          args.path || "",
+          args.diffMode || "unstaged",
+          runGit
+        );
+        break;
+      }
+      case "worktrees": {
+        const repoPath = this.state.repoIdMap[args.repositoryId] || args.repoPath?.trim();
+        if (!repoPath) throw new Error("未注册的本地仓库 ID");
+        result = await listWorktrees(repoPath, runGit);
+        break;
+      }
+      case "search_commits": {
+        const repoPath = this.state.repoIdMap[args.repositoryId] || args.repoPath?.trim();
+        if (!repoPath) throw new Error("未注册的本地仓库 ID");
+        result = await searchLocalCommits(repoPath, args.filter || {}, runGit);
+        break;
+      }
     }
     return { data: result };
   }
@@ -1450,7 +1511,24 @@ export class GitWorkbenchEngine {
         const summary = (args.message || "").trim();
         if (!summary) throw new Error("请输入提交说明（Summary）");
         const description = (args.description || "").trim();
-        if (Array.isArray(args.files) && args.stageAll !== true) {
+        if (args.stagedOnly === true) {
+          const diffCheck = await runGit(repoRoot, ["diff", "--cached", "--quiet"], { allowFailure: true });
+          if (diffCheck.code === 0) {
+            throw new Error("暂存区为空，请先暂存文件或代码块（Hunk）后再提交");
+          }
+          const commitArgs = ["commit", "-m", summary];
+          if (description) commitArgs.push("-m", description);
+          const commitRes = await runGit(repoRoot, commitArgs, { allowFailure: true });
+          if (commitRes.code !== 0) {
+            const errText = (commitRes.stderr || commitRes.stdout || "Git Commit 失败").trim();
+            if (/Author identity unknown|Please tell me who you are/i.test(errText)) {
+              throw new Error(
+                "Git 尚未配置用户名或邮箱，请点击「终端」执行 git config --global user.name 和 user.email 后再提交。"
+              );
+            }
+            throw new Error(errText);
+          }
+        } else if (Array.isArray(args.files) && args.stageAll !== true) {
           const selectedFiles = args.files.filter((f) => typeof f === "string" && f.length > 0);
           if (selectedFiles.length === 0) {
             throw new Error("请至少勾选一个要提交的文件");
@@ -1594,6 +1672,66 @@ export class GitWorkbenchEngine {
           : needsUpstream
             ? `已推送分支 ${branchName} 到 ${remoteName} 并建立上游跟踪`
             : `已推送分支 ${branchName} 到 ${remoteName}`;
+        break;
+      }
+      case "stage_file": {
+        const safePath = assertSafeRepoRelativePath(repoRoot, args.filePath || args.target || "");
+        await runGit(repoRoot, ["--literal-pathspecs", "add", "-A", "--", safePath]);
+        outputMsg = `已暂存文件：${safePath}`;
+        break;
+      }
+      case "unstage_file": {
+        const safePath = assertSafeRepoRelativePath(repoRoot, args.filePath || args.target || "");
+        if (prevHeadSha) {
+          await runGit(repoRoot, ["--literal-pathspecs", "reset", "--quiet", "HEAD", "--", safePath]);
+        } else {
+          await runGit(repoRoot, ["--literal-pathspecs", "rm", "--cached", "--quiet", "--", safePath]);
+        }
+        outputMsg = `已取消暂存文件：${safePath}`;
+        break;
+      }
+      case "stage_hunk": {
+        const safePath = assertSafeRepoRelativePath(repoRoot, args.filePath || args.target || "");
+        await applyWorkingTreeHunk(repoRoot, safePath, args.hunkIndex ?? -1, "stage", runGit);
+        outputMsg = `已暂存 ${safePath} 的代码块 #${(args.hunkIndex ?? 0) + 1}`;
+        break;
+      }
+      case "unstage_hunk": {
+        const safePath = assertSafeRepoRelativePath(repoRoot, args.filePath || args.target || "");
+        await applyWorkingTreeHunk(repoRoot, safePath, args.hunkIndex ?? -1, "unstage", runGit);
+        outputMsg = `已取消暂存 ${safePath} 的代码块 #${(args.hunkIndex ?? 0) + 1}`;
+        break;
+      }
+      case "worktree_add": {
+        const res = await addWorktree(
+          repoRoot,
+          {
+            worktreePath: args.worktreePath || "",
+            target: cleanRefArg(args.target),
+            createBranch: args.createBranch,
+            startPoint: cleanRefArg(args.startPoint)
+          },
+          runGit
+        );
+        const updated = await this.inspectLocalPath(repoRoot);
+        return {
+          text: res.message,
+          payload: {
+            ok: true,
+            message: res.message,
+            worktreePath: res.createdPath,
+            local: updated,
+            recentPaths: this.state.recentPaths
+          }
+        };
+      }
+      case "worktree_remove": {
+        const res = await removeWorktree(repoRoot, args.worktreePath || args.target || "", Boolean(args.force), runGit);
+        outputMsg = res.message;
+        break;
+      }
+      case "worktree_prune": {
+        outputMsg = await pruneWorktrees(repoRoot, runGit);
         break;
       }
       default: {

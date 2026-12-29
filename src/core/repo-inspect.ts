@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { extractGitHubSlug } from "./github-client";
-import { computeRepoVersion } from "./repo-watcher";
+import { computeRepoVersion, resolveGitDirsSync } from "./repo-watcher";
 import type {
   DirectoryEntry,
   DirectoryListing,
@@ -204,6 +204,20 @@ export async function inspectLocalPathData(
   }
   const stashCount = stashRes.stdout.split("\n").map((s) => s.trim()).filter(Boolean).length;
 
+  let worktreeCount = 1;
+  try {
+    const dirs = resolveGitDirsSync(repoRoot);
+    if (dirs) {
+      const wtDir = path.join(dirs.commonDir, "worktrees");
+      if (fs.existsSync(wtDir)) {
+        const entries = fs.readdirSync(wtDir, { withFileTypes: true });
+        worktreeCount = 1 + entries.filter((e) => e.isDirectory()).length;
+      }
+    }
+  } catch {
+    worktreeCount = 1;
+  }
+
   await ctx.ensureWatchingRepo(repoRoot, versionSnap?.version);
 
   return {
@@ -227,6 +241,7 @@ export async function inspectLocalPathData(
       total: staged + modified + untracked,
       stashCount
     },
+    worktreeCount,
     ...(versionSnap ? { repoVersion: versionSnap.version } : {})
   };
 }

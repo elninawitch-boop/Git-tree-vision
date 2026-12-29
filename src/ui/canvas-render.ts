@@ -22,6 +22,7 @@ export interface CanvasRenderViewState {
   pairMode: boolean;
   pairSource: { kind: "branch" | "commit"; sha: string; branchName?: string } | null;
   canAskAiConflict: boolean;
+  filterQuery: string;
 }
 
 export function renderCanvasShellHtml(
@@ -59,6 +60,11 @@ export function renderCanvasShellHtml(
           <span class="ic-tip">拖「便利贴」靠近边缘可自动滚屏 · 按住 Shift 或点「🔗 双选」可跨屏配对操作</span>
         </div>
         <div class="ic-controls">
+          <div class="ic-filter-box">
+            <input type="search" id="ic-filter-input" class="wb-input wb-input-sm ic-filter-input" placeholder="筛选提交/作者/分支…" value="${escapeHtml(view.filterQuery)}" aria-label="画布快速筛选" />
+            <span class="ic-filter-count" id="ic-filter-count" hidden></span>
+            <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" id="ic-filter-deep" title="在全仓库历史中按作者、文件路径或关键字深度搜索">全库搜</button>
+          </div>
           <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn ${view.pairMode ? "active-util" : ""}" id="ic-pair-mode-btn"
             title="开启双选模式（也可随时按住 Shift 依次点击两个分支或提交）">
             🔗 双选操作

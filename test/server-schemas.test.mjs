@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 
 import {
+  commitSearchFilterSchema,
+  gitActionInputSchema,
   gitGraphHistoryQuerySchema,
   gitGraphRevisionSchema,
   localGraphOpInputSchema,
@@ -125,5 +127,60 @@ describe("Task 1.5 MCP Zod schemas", () => {
     assert.equal(remoteSchema.safeParse({ op: "commits_feed", repo: "a/b", page: 0 }).success, false);
     assert.equal(remoteSchema.safeParse({ op: "commits_feed", repo: "a/b", perPage: 4 }).success, false);
     assert.equal(remoteSchema.safeParse({ op: "commits_feed", repo: "a/b", perPage: 51 }).success, false);
+  });
+
+  it("validates v1.2 gitActionInputSchema, diffMode, and commitSearchFilterSchema strictly", () => {
+    const actionSchema = z.object(gitActionInputSchema);
+    assert.equal(
+      actionSchema.safeParse({
+        path: "E:/repo",
+        action: "stage_hunk",
+        filePath: "README.md",
+        hunkIndex: 0
+      }).success,
+      true
+    );
+    assert.equal(
+      actionSchema.safeParse({
+        path: "E:/repo",
+        action: "stage_hunk",
+        filePath: "README.md",
+        hunkIndex: -1
+      }).success,
+      false
+    );
+    assert.equal(
+      actionSchema.safeParse({
+        path: "E:/repo",
+        action: "stage_hunk",
+        filePath: "README.md",
+        hunkIndex: 99999
+      }).success,
+      false
+    );
+    assert.equal(
+      localSchema.safeParse({
+        op: "worktree_diff",
+        repositoryId: "repo_1",
+        path: "README.md",
+        diffMode: "staged"
+      }).success,
+      true
+    );
+    assert.equal(
+      localSchema.safeParse({
+        op: "worktree_diff",
+        repositoryId: "repo_1",
+        path: "README.md",
+        diffMode: "invalid"
+      }).success,
+      false
+    );
+    assert.equal(
+      commitSearchFilterSchema.safeParse({ text: "feat", author: "Alice", limit: 50 }).success,
+      true
+    );
+    assert.equal(commitSearchFilterSchema.safeParse({ limit: 201 }).success, false);
+    assert.equal(commitSearchFilterSchema.safeParse({ unknown: true }).success, false);
   });
 });

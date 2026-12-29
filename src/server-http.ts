@@ -7,11 +7,14 @@ import { z } from "zod";
 
 import {
   configureGitProcessEnv,
-  GIT_ACTION_NAMES,
   GitWorkbenchEngine,
   parseDataDir
 } from "./core/git-actions";
-import { localGraphOpInputSchema, remoteGitHubInputSchema } from "./mcp-schemas";
+import {
+  gitActionInputSchema,
+  localGraphOpInputSchema,
+  remoteGitHubInputSchema
+} from "./mcp-schemas";
 
 /**
  * Hardened Localhost-Only HTTP Shell for Git Tree Vision.
@@ -37,22 +40,7 @@ const MAX_BODY_BYTES = 1024 * 1024; // 1 MB
 const LOCAL_GRAPH_SCHEMA = z.object(localGraphOpInputSchema);
 const REMOTE_GITHUB_SCHEMA = z.object(remoteGitHubInputSchema);
 const SELECT_LOCAL_SCHEMA = z.object({ path: z.string().min(1) });
-const GIT_ACTION_SCHEMA = z.object({
-  path: z.string().min(1),
-  action: z.enum(GIT_ACTION_NAMES),
-  target: z.string().optional(),
-  startPoint: z.string().optional(),
-  intoBranch: z.string().optional(),
-  noFf: z.boolean().optional(),
-  createTracking: z.boolean().optional(),
-  force: z.boolean().optional(),
-  message: z.string().optional(),
-  description: z.string().optional(),
-  files: z.array(z.string()).optional(),
-  stageAll: z.boolean().optional(),
-  remote: z.string().optional(),
-  setUpstream: z.boolean().optional()
-});
+const GIT_ACTION_SCHEMA = z.object(gitActionInputSchema);
 const RPC_ENVELOPE_SCHEMA = z.object({
   command: z.string().min(1),
   args: z.record(z.string(), z.unknown()).optional()

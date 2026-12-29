@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { LOCAL_GRAPH_OP_NAMES, REMOTE_GITHUB_OP_NAMES } from "./core/git-actions";
+import { GIT_ACTION_NAMES, LOCAL_GRAPH_OP_NAMES, REMOTE_GITHUB_OP_NAMES } from "./core/git-actions";
 
 /**
  * Aligned with GIT_GRAPH_JSON_SCHEMAS in vendor/web-git-graph/protocol/src/schemas.ts.
@@ -39,6 +39,16 @@ export const gitGraphHistoryQuerySchema = z
   })
   .passthrough();
 
+export const commitSearchFilterSchema = z
+  .object({
+    text: z.string().max(200).optional(),
+    author: z.string().max(200).optional(),
+    filePath: z.string().max(500).optional(),
+    ref: z.string().max(200).optional(),
+    limit: z.number().int().min(1).max(200).optional()
+  })
+  .strict();
+
 export const localGraphOpInputSchema = {
   op: z.enum(LOCAL_GRAPH_OP_NAMES),
   repositoryId: z.string().min(1),
@@ -49,7 +59,31 @@ export const localGraphOpInputSchema = {
   head: gitGraphRevisionOrRefSchema.optional(),
   path: z.string().optional(),
   context: z.number().int().min(0).max(20).optional(),
-  limit: z.number().int().min(1).max(200).optional()
+  limit: z.number().int().min(1).max(200).optional(),
+  diffMode: z.enum(["unstaged", "staged", "untracked"]).optional(),
+  filter: commitSearchFilterSchema.optional()
+};
+
+export const gitActionInputSchema = {
+  path: z.string().min(1),
+  action: z.enum(GIT_ACTION_NAMES),
+  target: z.string().optional(),
+  startPoint: z.string().optional(),
+  intoBranch: z.string().optional(),
+  noFf: z.boolean().optional(),
+  createTracking: z.boolean().optional(),
+  force: z.boolean().optional(),
+  message: z.string().optional(),
+  description: z.string().optional(),
+  files: z.array(z.string()).optional(),
+  stageAll: z.boolean().optional(),
+  stagedOnly: z.boolean().optional(),
+  filePath: z.string().min(1).max(1000).optional(),
+  hunkIndex: z.number().int().min(0).max(5000).optional(),
+  worktreePath: z.string().min(1).max(1000).optional(),
+  createBranch: z.boolean().optional(),
+  remote: z.string().optional(),
+  setUpstream: z.boolean().optional()
 };
 
 export const remoteGitHubInputSchema = {

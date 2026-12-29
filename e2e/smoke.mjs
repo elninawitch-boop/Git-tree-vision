@@ -59,6 +59,7 @@ async function main() {
     git(repoDir, ["commit", "-m", "docs: update main base"]);
 
     fs.writeFileSync(path.join(repoDir, "notes.txt"), "untracked e2e note\n", "utf8");
+    fs.writeFileSync(path.join(repoDir, "README.md"), "# E2E Repo (modified)\n", "utf8");
 
     // Bundle server-http.ts for live standalone server.
     const serverBundle = path.join(tmpDir, "server-http.mjs");
@@ -102,7 +103,7 @@ async function main() {
     );
     const hashAfterLoad = await browser.evaluate("window.location.hash");
     assert.equal(hashAfterLoad, "", "Expected #token= hash to be stripped on connect");
-    console.log("PASS 1/6: page load, branch pills rendered, token stripped");
+    console.log("PASS 1/9: page load, branch pills rendered, token stripped");
 
     // 2. Click branch pill to checkout feat/demo.
     await browser.click('.wb-branch-pill[data-checkout-branch="feat/demo"]');
@@ -110,7 +111,7 @@ async function main() {
       '(() => { const a = document.querySelector("#branch-pills-strip .wb-branch-pill.active"); return a && a.textContent.includes("feat/demo"); })()',
       8_000
     );
-    console.log("PASS 2/6: branch pill checkout to feat/demo");
+    console.log("PASS 2/9: branch pill checkout to feat/demo");
 
     // 3. Switch to interactive canvas, wait for checkout SSE settle, drag main onto feat/demo, verify preview modal & SVG.
     await browser.click('[data-local-view="canvas"]');
@@ -151,19 +152,31 @@ async function main() {
       '(() => { const btn = document.querySelector("#modal-box [data-close-modal], #modal-box .wb-modal-close"); if (btn) btn.click(); else { const b = document.getElementById("modal-backdrop"); if (b) b.click(); } })()'
     );
     await browser.waitFor('document.getElementById("modal-backdrop").hidden === true', 5_000);
-    console.log("PASS 3/6: canvas drag-and-drop preview modal with animated SVG");
+    console.log("PASS 3/9: canvas drag-and-drop preview modal with animated SVG");
 
-    // 4. Open Commit modal and confirm notes.txt appears.
+    // 4. Open Commit modal, confirm notes.txt & README.md appear, preview README.md Diff, and stage hunk 0.
     await browser.click("#btn-git-commit");
     await browser.waitFor(
-      '(() => { const m = document.getElementById("modal-backdrop"); return m && !m.hidden && (m.textContent || "").includes("notes.txt"); })()',
+      '(() => { const m = document.getElementById("modal-backdrop"); return m && !m.hidden && (m.textContent || "").includes("notes.txt") && (m.textContent || "").includes("README.md"); })()',
       8_000
     );
     await browser.evaluate(
-      '(() => { const btn = document.querySelector("#modal-box [data-close-modal], #modal-box .wb-modal-close"); if (btn) btn.click(); else { const b = document.getElementById("modal-backdrop"); if (b) b.click(); } })()'
+      '(() => { const btn = document.querySelector(\'.wb-commit-file-row[data-row-path="README.md"] [data-preview-file-idx]\'); if (btn) btn.click(); })()'
+    );
+    await browser.waitFor(
+      'Boolean(document.querySelector(\'#cm-diff-pane [data-hunk-action="stage"]\'))',
+      8_000
+    );
+    await browser.click('#cm-diff-pane [data-hunk-action="stage"]');
+    await browser.waitFor(
+      'Boolean(document.querySelector("#cm-commit-staged"))',
+      8_000
+    );
+    await browser.evaluate(
+      '(() => { const btn = document.querySelector("#cm-close"); if (btn) btn.click(); })()'
     );
     await browser.waitFor('document.getElementById("modal-backdrop").hidden === true', 5_000);
-    console.log("PASS 4/6: commit modal lists untracked notes.txt");
+    console.log("PASS 4/9: commit modal lists notes.txt, previews README.md diff, and stages hunk");
 
     // 5. Toggle dark/light theme twice.
     const themeBefore = await browser.evaluate("document.documentElement.dataset.theme");
@@ -177,7 +190,7 @@ async function main() {
       `document.documentElement.dataset.theme === ${JSON.stringify(themeBefore)}`,
       4_000
     );
-    console.log(`PASS 5/6: theme toggle round-trip (${themeBefore})`);
+    console.log(`PASS 5/9: theme toggle round-trip (${themeBefore})`);
 
     // 6. SSE live auto-refresh on external git commit without manual refresh click.
     git(repoDir, ["commit", "--allow-empty", "-m", "e2e-external-commit"]);
@@ -185,7 +198,52 @@ async function main() {
       '(document.getElementById("local-canvas-host")?.textContent || document.body.textContent || "").includes("e2e-external-commit")',
       8_000
     );
-    console.log("PASS 6/6: SSE auto-refresh showed external commit");
+    console.log("PASS 6/9: SSE auto-refresh showed external commit");
+
+    // 7. Open Worktree modal and confirm main worktree is listed.
+    await browser.click("#btn-worktrees");
+    await browser.waitFor(
+      '(() => { const m = document.getElementById("modal-backdrop"); return m && !m.hidden && (m.textContent || "").includes("主工作区"); })()',
+      8_000
+    );
+    await browser.evaluate('(() => { const btn = document.querySelector("#wt-close"); if (btn) btn.click(); })()');
+    await browser.waitFor('document.getElementById("modal-backdrop").hidden === true', 5_000);
+    console.log("PASS 7/9: worktree modal lists main worktree");
+
+    // 8. Open Commit Search modal and search for "demo".
+    await browser.click("#btn-commit-search");
+    await browser.waitFor('Boolean(document.querySelector("#cs-text"))', 8_000);
+    await browser.evaluate(`(() => {
+      const inp = document.querySelector("#cs-text");
+      inp.value = "demo";
+      inp.dispatchEvent(new Event("input", { bubbles: true }));
+      document.querySelector("#cs-run-btn")?.click();
+    })()`);
+    await browser.waitFor(
+      '(document.querySelector("#cs-results")?.textContent || "").includes("feat: add demo feature")',
+      8_000
+    );
+    await browser.evaluate('(() => { const btn = document.querySelector("#cs-close"); if (btn) btn.click(); })()');
+    await browser.waitFor('document.getElementById("modal-backdrop").hidden === true', 5_000);
+    console.log("PASS 8/9: commit search modal matched feat: add demo feature");
+
+    // 9. Canvas live quick filter highlights matching nodes and dims non-matching ones.
+    await browser.waitFor('Boolean(document.querySelector("#ic-filter-input"))', 8_000);
+    await browser.evaluate(`(() => {
+      const inp = document.querySelector("#ic-filter-input");
+      inp.value = "demo";
+      inp.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await browser.waitFor(
+      'document.querySelectorAll(".ic-node-anchor.is-filter-match").length >= 1 && document.querySelectorAll(".ic-node-anchor.is-filter-dim").length >= 1',
+      5_000
+    );
+    await browser.evaluate(`(() => {
+      const inp = document.querySelector("#ic-filter-input");
+      inp.value = "";
+      inp.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    console.log("PASS 9/9: canvas quick filter highlighted match and dimmed others");
 
     console.log(`E2E SMOKE PASSED in ${((Date.now() - startedAt) / 1000).toFixed(2)}s`);
   } finally {

@@ -8,6 +8,7 @@ on:
 
 jobs:
   verify:
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -27,7 +28,7 @@ jobs:
       - run: git diff --exit-code -- dist
 
   e2e:
-    if: github.event_name == 'workflow_dispatch'
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -37,4 +38,15 @@ jobs:
           cache: "npm"
       - run: npm ci
       - run: npm run build
+      - name: Ensure Chromium/Chrome is available
+        run: |
+          if command -v google-chrome >/dev/null 2>&1; then
+            google-chrome --version
+          elif command -v chromium >/dev/null 2>&1; then
+            chromium --version
+          elif command -v chromium-browser >/dev/null 2>&1; then
+            chromium-browser --version
+          else
+            sudo apt-get update && sudo apt-get install -y chromium-browser
+          fi
       - run: npm run e2e

@@ -167,7 +167,8 @@ try {
       "test/security-ui.test.mjs",
       "test/server-schemas.test.mjs",
       "test/http-server.test.mjs",
-      "test/repo-watcher.test.mjs"
+      "test/repo-watcher.test.mjs",
+      "test/v12-features.test.mjs"
     ],
     {
       cwd: rootDir,

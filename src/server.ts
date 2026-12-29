@@ -14,13 +14,16 @@ import { z } from "zod";
 
 import {
   configureGitProcessEnv,
-  GIT_ACTION_NAMES,
   GitWorkbenchEngine,
   parseDataDir,
   parseExplicitDataDir,
   recordSharedDataDir
 } from "./core/git-actions";
-import { localGraphOpInputSchema, remoteGitHubInputSchema } from "./mcp-schemas";
+import {
+  gitActionInputSchema,
+  localGraphOpInputSchema,
+  remoteGitHubInputSchema
+} from "./mcp-schemas";
 
 export {
   GitWorkbenchEngine,
@@ -237,23 +240,8 @@ registerAppTool(
   "app_git_action",
   {
     title: "Run Local Git Operation",
-    description: "Execute safe local Git branch/sync/stash/canvas actions.",
-    inputSchema: {
-      path: z.string().min(1),
-      action: z.enum(GIT_ACTION_NAMES),
-      target: z.string().optional(),
-      startPoint: z.string().optional(),
-      intoBranch: z.string().optional(),
-      noFf: z.boolean().optional(),
-      createTracking: z.boolean().optional(),
-      force: z.boolean().optional(),
-      message: z.string().optional(),
-      description: z.string().optional(),
-      files: z.array(z.string()).optional(),
-      stageAll: z.boolean().optional(),
-      remote: z.string().optional(),
-      setUpstream: z.boolean().optional()
-    },
+    description: "Execute safe local Git branch/sync/stash/canvas/hunk/worktree actions.",
+    inputSchema: gitActionInputSchema,
     _meta: APP_ONLY_META
   },
   async (args) => {

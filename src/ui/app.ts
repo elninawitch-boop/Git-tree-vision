@@ -5,6 +5,7 @@ import { createTransport, type Transport } from "./transport";
 
 import "./styles.css";
 import { createBranchPickerController } from "./branch-picker-ui";
+import { openCommitSearchModal } from "./commit-search-modal";
 import {
   InteractiveGitCanvas,
   type CanvasActionPayload,
@@ -16,6 +17,7 @@ import {
   TransportRemoteGitGraphProvider
 } from "./graph-providers";
 import { createWorkbenchModals } from "./modals";
+import { openWorktreeModal } from "./worktree-modal";
 import {
   escapeHtml,
   renderGitHubCommitsFeed,
@@ -61,6 +63,8 @@ const btnStashPop = $<HTMLButtonElement>("btn-stash-pop");
 const btnGitFetch = $<HTMLButtonElement>("btn-git-fetch");
 const btnGitPull = $<HTMLButtonElement>("btn-git-pull");
 const btnGitPush = $<HTMLButtonElement>("btn-git-push");
+const btnCommitSearch = $<HTMLButtonElement>("btn-commit-search");
+const btnWorktrees = $<HTMLButtonElement>("btn-worktrees");
 const btnToggleTerminal = $<HTMLButtonElement>("btn-toggle-terminal");
 const btnJumpRemote = $<HTMLButtonElement>("btn-jump-remote");
 
@@ -285,6 +289,9 @@ function renderLocalState(local: any, mountGraphIfChanged = true): void {
     btnGitPush.classList.remove("wb-btn-push-ready");
   }
 
+  const wtCount = Number(local.worktreeCount || 1);
+  btnWorktrees.textContent = wtCount > 1 ? `Worktree (${wtCount})` : "Worktree";
+
   // Detected GitHub remote quick jump
   const ghRemote = (local.remotes || []).find((r: any) => r.githubSlug);
   btnJumpRemote.hidden = !ghRemote;
@@ -358,6 +365,9 @@ const localCanvas = new InteractiveGitCanvas(localCanvasWrap, {
   },
   onCompareCommits: (baseSha, headSha) => {
     void openLocalRichDiffModal(headSha, baseSha);
+  },
+  onOpenCommitSearch: (initialText) => {
+    openCommitSearchModal(commitSearchCtx, initialText || "");
   },
   onShowToast: showToast
 });
@@ -1073,6 +1083,41 @@ btnStashPop.addEventListener("click", () => void runLocalGitAction("stash_pop"))
 btnGitFetch.addEventListener("click", () => void runLocalGitAction("fetch"));
 btnGitPull.addEventListener("click", () => void runLocalGitAction("pull"));
 btnGitPush.addEventListener("click", () => openPushModal());
+const commitSearchCtx = {
+  transport,
+  modalBackdrop,
+  modalBox,
+  getLocalState: () => localState,
+  closeModal,
+  showToast,
+  openLocalRichDiffModal,
+  openNewBranchModal,
+  runLocalGitAction: (action: "checkout", opts: { target?: string }) =>
+    runLocalGitAction(action, opts)
+};
+btnCommitSearch.addEventListener("click", () => openCommitSearchModal(commitSearchCtx));
+btnWorktrees.addEventListener("click", () => {
+  void openWorktreeModal({
+    transport,
+    modalBackdrop,
+    modalBox,
+    wbStage,
+    getLocalState: () => localState,
+    closeModal,
+    showToast,
+    populateRecentPaths,
+    renderLocalState,
+    selectLocalPath
+  });
+});
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "f") {
+    if (activeMode === "local" && localState?.isGitRepo) {
+      e.preventDefault();
+      openCommitSearchModal(commitSearchCtx);
+    }
+  }
+});
 btnToggleTerminal.addEventListener("click", () => void openSystemTerminal());
 
 document.querySelectorAll<HTMLButtonElement>(".wb-subtab[data-local-view]").forEach((btn) => {
