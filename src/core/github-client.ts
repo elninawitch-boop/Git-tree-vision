@@ -1,4 +1,7 @@
+import type { GitGraphRevision } from "@web-git-graph/protocol";
 import { GitHubGitGraphProvider } from "@web-git-graph/web/providers/github";
+
+import type { RemoteGitHubOpArgs } from "./types";
 
 export function extractGitHubSlug(remoteUrl: string): string | undefined {
   const trimmed = remoteUrl.trim();
@@ -66,4 +69,87 @@ export async function fetchGitHubApi<T>(
     throw new Error(`GitHub API 请求失败 (${res.status}): ${text.slice(0, 240) || res.statusText}`);
   }
   return (await res.json()) as T;
+}
+
+export async function executeRemoteGitHubGraphOp(
+  args: RemoteGitHubOpArgs & { op: Exclude<RemoteGitHubOpArgs["op"], "save_token"> },
+  slug: string,
+  provider: GitHubGitGraphProvider,
+  fetchApi: <T>(endpoint: string, token?: string) => Promise<T>
+): Promise<unknown> {
+  const [owner, repo] = slug.split("/");
+  switch (args.op) {
+    case "graph_capabilities":
+      return provider.getCapabilities();
+    case "graph_history":
+      return provider.getHistory(args.query ?? {});
+    case "graph_details":
+      return provider.getCommitDetails(slug, args.revision as GitGraphRevision);
+    case "graph_compare":
+      return provider.compare(slug, args.base as GitGraphRevision, args.head as GitGraphRevision);
+    case "graph_diff":
+      return provider.getFileDiff(
+        slug,
+        args.base as GitGraphRevision,
+        args.head as GitGraphRevision,
+        args.path || ""
+      );
+    case "commits_feed": {
+      const repoMeta = await fetchApi<any>(`/repos/${owner}/${repo}`);
+      const activeRef = args.ref?.trim() || repoMeta.default_branch || "main";
+      const page = Math.max(1, args.page || 1);
+      const perPage = Math.min(50, Math.max(5, args.perPage || 25));
+      const [commits, branches] = await Promise.all([
+        fetchApi<any[]>(
+          `/repos/${owner}/${repo}/commits?sha=${encodeURIComponent(activeRef)}&per_page=${perPage}&page=${page}`
+        ),
+        fetchApi<any[]>(`/repos/${owner}/${repo}/branches?per_page=100`).catch(() => [])
+      ]);
+      return {
+        repo: slug,
+        defaultBranch: repoMeta.default_branch,
+        stars: repoMeta.stargazers_count,
+        description: repoMeta.description,
+        activeRef,
+        page,
+        hasMore: commits.length === perPage,
+        branches: branches.map((b: any) => b.name),
+        commits
+      };
+    }
+    case "commit_diff": {
+      const baseStr = typeof args.base === "string" ? args.base.trim() : "";
+      const headStr = typeof args.head === "string" ? args.head.trim() : "";
+      if (baseStr && headStr) {
+        const cmp = await fetchApi<any>(
+          `/repos/${owner}/${repo}/compare/${encodeURIComponent(baseStr)}...${encodeURIComponent(headStr)}`
+        );
+        return { ...cmp, repo: slug, mode: "compare", baseRef: baseStr, headRef: headStr };
+      }
+      const sha = (args.sha || headStr || "HEAD").trim();
+      const commitObj = await fetchApi<any>(
+        `/repos/${owner}/${repo}/commits/${encodeURIComponent(sha)}`
+      );
+      const parentSha = commitObj.parents?.[0]?.sha || "";
+      return {
+        repo: slug,
+        mode: "single",
+        html_url: commitObj.html_url,
+        diff_url: commitObj.html_url ? `${commitObj.html_url}.diff` : "",
+        patch_url: commitObj.html_url ? `${commitObj.html_url}.patch` : "",
+        base_commit: {
+          sha: parentSha || "root",
+          html_url: parentSha ? `https://github.com/${slug}/commit/${parentSha}` : "",
+          commit: {
+            message: parentSha ? `Parent commit ${parentSha.slice(0, 7)}` : "Initial commit root",
+            author: { name: commitObj.commit?.author?.name || "", date: commitObj.commit?.author?.date || "" }
+          },
+          author: commitObj.author
+        },
+        commits: [commitObj],
+        total_commits: 1,
+        files: (commitObj.files || []).slice(0, 80)
+      };
+    }
+  }
 }

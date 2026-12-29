@@ -58,6 +58,15 @@ describe("P1-1 HTML attribute & content escaping", () => {
 describe("Core & UI host decoupling", () => {
   const decoupledFiles = [
     "src/core/git-actions.ts",
+    "src/core/data-dir.ts",
+    "src/core/state-io.ts",
+    "src/core/actions/action-context.ts",
+    "src/core/actions/branch-actions.ts",
+    "src/core/actions/merge-rebase-actions.ts",
+    "src/core/actions/commit-hunk-actions.ts",
+    "src/core/actions/worktree-actions.ts",
+    "src/core/actions/sync-stash-actions.ts",
+    "src/core/actions/index.ts",
     "src/core/types.ts",
     "src/core/token-store.ts",
     "src/core/github-client.ts",
@@ -69,9 +78,13 @@ describe("Core & UI host decoupling", () => {
     "src/core/worktree-ops.ts",
     "src/core/commit-search.ts",
     "src/ui/app.ts",
+    "src/ui/remote-view.ts",
+    "src/ui/repo-sync.ts",
+    "src/ui/graph-context-menu.ts",
     "src/ui/graph-providers.ts",
     "src/ui/branch-picker-ui.ts",
     "src/ui/modals.ts",
+    "src/ui/commit-modal.ts",
     "src/ui/worktree-diff-ui.ts",
     "src/ui/worktree-modal.ts",
     "src/ui/commit-search-modal.ts",
@@ -614,5 +627,27 @@ describe("Task 2.5 tactile.ts selector contract & null-safe fallbacks", () => {
     } finally {
       setHapticEnabled(true);
     }
+  });
+});
+
+describe("Task 2.2 commit-modal split & size budget", () => {
+  it("keeps modals.ts < 500 lines, app.ts < 1000 lines, and git-actions.ts < 1000 lines", () => {
+    const countLines = (rel) =>
+      fs.readFileSync(path.join(rootDir, rel), "utf8").split(/\r?\n/).length;
+    assert.ok(countLines("src/ui/modals.ts") < 500, `modals.ts too large: ${countLines("src/ui/modals.ts")}`);
+    assert.ok(countLines("src/ui/app.ts") < 1000, `app.ts too large: ${countLines("src/ui/app.ts")}`);
+    assert.ok(
+      countLines("src/core/git-actions.ts") < 1000,
+      `git-actions.ts too large: ${countLines("src/core/git-actions.ts")}`
+    );
+  });
+
+  it("wires commit-modal controller guards and HTML escaping", () => {
+    const src = fs.readFileSync(path.join(rootDir, "src/ui/commit-modal.ts"), "utf8");
+    assert.match(src, /export function createCommitModalController/);
+    assert.match(src, /let commitBusy = false/);
+    assert.match(src, /let hunkActionBusy = false/);
+    assert.match(src, /e\.key !== "Escape"/);
+    assert.match(src, /escapeHtml\(/);
   });
 });

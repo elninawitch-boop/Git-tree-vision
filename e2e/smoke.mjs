@@ -44,7 +44,10 @@ async function main() {
     git(repoDir, ["init", "-b", "main"]);
     git(repoDir, ["config", "user.name", "E2E User"]);
     git(repoDir, ["config", "user.email", "e2e@example.com"]);
-    fs.writeFileSync(path.join(repoDir, "README.md"), "# E2E Repo\n", "utf8");
+    const readmeLines = Array.from({ length: 25 }, (_, i) =>
+      i === 0 ? "# E2E Repo" : i === 24 ? "Footer" : `Line ${i + 1}`
+    );
+    fs.writeFileSync(path.join(repoDir, "README.md"), readmeLines.join("\n") + "\n", "utf8");
     git(repoDir, ["add", "README.md"]);
     git(repoDir, ["commit", "-m", "initial commit"]);
 
@@ -59,7 +62,10 @@ async function main() {
     git(repoDir, ["commit", "-m", "docs: update main base"]);
 
     fs.writeFileSync(path.join(repoDir, "notes.txt"), "untracked e2e note\n", "utf8");
-    fs.writeFileSync(path.join(repoDir, "README.md"), "# E2E Repo (modified)\n", "utf8");
+    const modifiedReadme = [...readmeLines];
+    modifiedReadme[0] = "# E2E Repo (modified)";
+    modifiedReadme[24] = "Footer (modified)";
+    fs.writeFileSync(path.join(repoDir, "README.md"), modifiedReadme.join("\n") + "\n", "utf8");
 
     // Bundle server-http.ts for live standalone server.
     const serverBundle = path.join(tmpDir, "server-http.mjs");
@@ -154,7 +160,7 @@ async function main() {
     await browser.waitFor('document.getElementById("modal-backdrop").hidden === true', 5_000);
     console.log("PASS 3/9: canvas drag-and-drop preview modal with animated SVG");
 
-    // 4. Open Commit modal, confirm notes.txt & README.md appear, preview README.md Diff, and stage hunk 0.
+    // 4. Open Commit modal, confirm notes.txt & README.md appear, preview 2-hunk README.md Diff, and stage both hunks consecutively.
     await browser.click("#btn-git-commit");
     await browser.waitFor(
       '(() => { const m = document.getElementById("modal-backdrop"); return m && !m.hidden && (m.textContent || "").includes("notes.txt") && (m.textContent || "").includes("README.md"); })()',
@@ -164,19 +170,28 @@ async function main() {
       '(() => { const btn = document.querySelector(\'.wb-commit-file-row[data-row-path="README.md"] [data-preview-file-idx]\'); if (btn) btn.click(); })()'
     );
     await browser.waitFor(
-      'Boolean(document.querySelector(\'#cm-diff-pane [data-hunk-action="stage"]\'))',
+      'document.querySelectorAll(\'#cm-diff-pane [data-hunk-action="stage"]\').length === 2',
       8_000
     );
     await browser.click('#cm-diff-pane [data-hunk-action="stage"]');
     await browser.waitFor(
-      'Boolean(document.querySelector("#cm-commit-staged"))',
+      'Boolean(document.querySelector("#cm-commit-staged")) && document.querySelectorAll(\'#cm-diff-pane [data-hunk-action="stage"]\').length === 1',
       8_000
     );
+    await browser.click('#cm-diff-pane [data-hunk-action="stage"]');
+    await browser.waitFor(
+      'document.querySelectorAll(\'#cm-diff-pane [data-hunk-action="stage"]\').length === 0 && document.querySelectorAll(\'#cm-diff-pane [data-hunk-action="unstage"]\').length === 2',
+      8_000
+    );
+    const stagedReadmeDiff = git(repoDir, ["diff", "--cached", "--", "README.md"]);
+    assert.equal(stagedReadmeDiff.includes("# E2E Repo (modified)"), true, "first hunk must be staged");
+    assert.equal(stagedReadmeDiff.includes("Footer (modified)"), true, "second hunk must be staged");
+    assert.equal(git(repoDir, ["diff", "--", "README.md"]).trim(), "", "no unstaged hunks should remain");
     await browser.evaluate(
-      '(() => { const btn = document.querySelector("#cm-close"); if (btn) btn.click(); })()'
+      'document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))'
     );
     await browser.waitFor('document.getElementById("modal-backdrop").hidden === true', 5_000);
-    console.log("PASS 4/9: commit modal lists notes.txt, previews README.md diff, and stages hunk");
+    console.log("PASS 4/9: commit modal lists notes.txt, previews 2-hunk README.md diff, stages both hunks consecutively, and closes on Esc");
 
     // 5. Toggle dark/light theme twice.
     const themeBefore = await browser.evaluate("document.documentElement.dataset.theme");
