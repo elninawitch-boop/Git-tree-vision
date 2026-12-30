@@ -109,7 +109,7 @@ async function main() {
     );
     const hashAfterLoad = await browser.evaluate("window.location.hash");
     assert.equal(hashAfterLoad, "", "Expected #token= hash to be stripped on connect");
-    console.log("PASS 1/10: page load, branch pills rendered, token stripped");
+    console.log("PASS 1/11: page load, branch pills rendered, token stripped");
 
     // 2. Click branch pill to checkout feat/demo.
     await browser.click('.wb-branch-pill[data-checkout-branch="feat/demo"]');
@@ -117,7 +117,7 @@ async function main() {
       '(() => { const a = document.querySelector("#branch-pills-strip .wb-branch-pill.active"); return a && a.textContent.includes("feat/demo"); })()',
       8_000
     );
-    console.log("PASS 2/10: branch pill checkout to feat/demo");
+    console.log("PASS 2/11: branch pill checkout to feat/demo");
 
     // 3. Switch to interactive canvas, wait for checkout SSE settle, drag main onto feat/demo, verify preview modal & SVG.
     await browser.click('[data-local-view="canvas"]');
@@ -158,7 +158,7 @@ async function main() {
       '(() => { const btn = document.querySelector("#modal-box [data-close-modal], #modal-box .wb-modal-close"); if (btn) btn.click(); else { const b = document.getElementById("modal-backdrop"); if (b) b.click(); } })()'
     );
     await browser.waitFor('document.getElementById("modal-backdrop").hidden === true', 5_000);
-    console.log("PASS 3/10: canvas drag-and-drop preview modal with animated SVG");
+    console.log("PASS 3/11: canvas drag-and-drop preview modal with animated SVG");
 
     // 4. Open Commit modal, confirm notes.txt & README.md appear, preview 2-hunk README.md Diff, and stage both hunks consecutively.
     await browser.click("#btn-git-commit");
@@ -191,7 +191,7 @@ async function main() {
       'document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))'
     );
     await browser.waitFor('document.getElementById("modal-backdrop").hidden === true', 5_000);
-    console.log("PASS 4/10: commit modal lists notes.txt, previews 2-hunk README.md diff, stages both hunks consecutively, and closes on Esc");
+    console.log("PASS 4/11: commit modal lists notes.txt, previews 2-hunk README.md diff, stages both hunks consecutively, and closes on Esc");
 
     // 5. Toggle dark/light theme twice.
     const themeBefore = await browser.evaluate("document.documentElement.dataset.theme");
@@ -205,7 +205,7 @@ async function main() {
       `document.documentElement.dataset.theme === ${JSON.stringify(themeBefore)}`,
       4_000
     );
-    console.log(`PASS 5/10: theme toggle round-trip (${themeBefore})`);
+    console.log(`PASS 5/11: theme toggle round-trip (${themeBefore})`);
 
     // 6. SSE live auto-refresh on external git commit without manual refresh click.
     git(repoDir, ["commit", "--allow-empty", "-m", "e2e-external-commit"]);
@@ -213,7 +213,7 @@ async function main() {
       '(document.getElementById("local-canvas-host")?.textContent || document.body.textContent || "").includes("e2e-external-commit")',
       8_000
     );
-    console.log("PASS 6/10: SSE auto-refresh showed external commit");
+    console.log("PASS 6/11: SSE auto-refresh showed external commit");
 
     // 7. Open Worktree modal and confirm main worktree is listed.
     await browser.click("#btn-worktrees");
@@ -223,7 +223,7 @@ async function main() {
     );
     await browser.evaluate('(() => { const btn = document.querySelector("#wt-close"); if (btn) btn.click(); })()');
     await browser.waitFor('document.getElementById("modal-backdrop").hidden === true', 5_000);
-    console.log("PASS 7/10: worktree modal lists main worktree");
+    console.log("PASS 7/11: worktree modal lists main worktree");
 
     // 8. Open Commit Search modal and search for "demo".
     await browser.click("#btn-commit-search");
@@ -240,7 +240,7 @@ async function main() {
     );
     await browser.evaluate('(() => { const btn = document.querySelector("#cs-close"); if (btn) btn.click(); })()');
     await browser.waitFor('document.getElementById("modal-backdrop").hidden === true', 5_000);
-    console.log("PASS 8/10: commit search modal matched feat: add demo feature");
+    console.log("PASS 8/11: commit search modal matched feat: add demo feature");
 
     // 9. Canvas live quick filter highlights matching nodes and dims non-matching ones.
     await browser.waitFor('Boolean(document.querySelector("#ic-filter-input"))', 8_000);
@@ -258,7 +258,7 @@ async function main() {
       inp.value = "";
       inp.dispatchEvent(new Event("input", { bubbles: true }));
     })()`);
-    console.log("PASS 9/10: canvas quick filter highlighted match and dimmed others");
+    console.log("PASS 9/11: canvas quick filter highlighted match and dimmed others");
 
     // 10. Large-repo table view cursor pagination (1,050 commits, 5+ pages, 0 duplicate OIDs, refs intact).
     const repoLargeDir = path.join(tmpDir, "repo-large");
@@ -356,7 +356,99 @@ async function main() {
     assert.equal(finalStats.hasMain, true);
     assert.equal(finalStats.hasFeat, true);
     assert.equal(finalStats.hasTag, true);
-    console.log(`PASS 10/10: table view scrolled ${pagesLoaded} pages (1050 commits, 0 duplicate OIDs, refs intact)`);
+    console.log(`PASS 10/11: table view scrolled ${pagesLoaded} pages (1050 commits, 0 duplicate OIDs, refs intact)`);
+
+    // 11. Interactive canvas minimap, bird's-eye overview, Alt box-zoom, viewport culling cap, and SSE drag protection.
+    await browser.click('[data-local-view="canvas"]');
+    await browser.waitFor(
+      'Boolean(document.querySelector("#ic-minimap-canvas")) && document.querySelectorAll(".ic-node-anchor").length > 0 && (document.getElementById("ic-overlay")?.textContent || "").includes("large main commit #")',
+      10_000
+    );
+
+    // 11a. Corner minimap collapse & expand
+    const miniSize = await browser.evaluate('(() => { const c = document.querySelector("#ic-minimap-canvas"); const r = c.getBoundingClientRect(); return { w: r.width, h: r.height }; })()');
+    assert.ok(miniSize.w > 0 && miniSize.h > 0, `expected visible minimap canvas, got ${JSON.stringify(miniSize)}`);
+    await browser.click("#ic-minimap-collapse");
+    await browser.waitFor('document.getElementById("ic-minimap-card").hidden === true && document.getElementById("ic-minimap-expand").hidden === false', 4_000);
+    await browser.click("#ic-minimap-expand");
+    await browser.waitFor('document.getElementById("ic-minimap-card").hidden === false && document.getElementById("ic-minimap-expand").hidden === true', 4_000);
+
+    // 11b. Bird's-eye overview mode + box-zoom exit
+    await browser.click("#ic-overview-btn");
+    await browser.waitFor('document.getElementById("ic-overview-layer").hidden === false', 4_000);
+    const overBox = await browser.evaluate('(() => { const r = document.getElementById("ic-overview-canvas").getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })()');
+    await browser.dragPoints(
+      { x: overBox.x + overBox.w * 0.35, y: overBox.y + overBox.h * 0.35 },
+      { x: overBox.x + overBox.w * 0.65, y: overBox.y + overBox.h * 0.65 },
+      6
+    );
+    await browser.waitFor('document.getElementById("ic-overview-layer").hidden === true', 5_000);
+    await new Promise((r) => setTimeout(r, 320));
+
+    // 11c. Alt + Drag box-zoom inside already-visible detail canvas (and verify zoom increases)
+    await browser.evaluate('(() => { const zv = document.querySelector(".ic-zoom-val"); if (zv) { /* ensure room to zoom in */ } })()');
+    // Reset to ~100% by clicking zoom out/in if already maxed
+    const zoomBeforeAlt = await browser.evaluate('parseInt((document.querySelector(".ic-zoom-val")?.textContent || "100"), 10)');
+    if (zoomBeforeAlt >= 180) {
+      await browser.click("#ic-zoom-out");
+      await browser.click("#ic-zoom-out");
+      await browser.click("#ic-zoom-out");
+      await browser.click("#ic-zoom-out");
+    }
+    const zStart = await browser.evaluate('parseInt((document.querySelector(".ic-zoom-val")?.textContent || "100"), 10)');
+    const vpBox = await browser.evaluate('(() => { const r = document.getElementById("ic-viewport").getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height, sl: document.getElementById("ic-viewport").scrollLeft, st: document.getElementById("ic-viewport").scrollTop }; })()');
+    await browser.dragPoints(
+      { x: vpBox.x + vpBox.w * 0.35, y: vpBox.y + 40 },
+      { x: vpBox.x + vpBox.w * 0.35 + 220, y: vpBox.y + 180 },
+      8,
+      1 // Alt modifier
+    );
+    await browser.waitFor(
+      `parseInt((document.querySelector(".ic-zoom-val")?.textContent || "100"), 10) > ${zStart}`,
+      5_000
+    );
+
+    // 11d. Alt + Drag inside minimap's already-visible blue area (must trigger box-zoom, not scrub)
+    const miniBox = await browser.evaluate('(() => { const r = document.getElementById("ic-minimap-canvas").getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })()');
+    await browser.dragPoints(
+      { x: miniBox.x + miniBox.w * 0.4, y: miniBox.y + miniBox.h * 0.3 },
+      { x: miniBox.x + miniBox.w * 0.55, y: miniBox.y + miniBox.h * 0.65 },
+      6,
+      1 // Alt modifier
+    );
+    await new Promise((r) => setTimeout(r, 320));
+
+    // 11e. Viewport culling DOM cap (< 300 mounted anchors)
+    const mountedCount = await browser.evaluate('document.querySelectorAll(".ic-node-anchor").length');
+    assert.ok(mountedCount > 0 && mountedCount < 300, `expected 0 < mountedCount < 300, got ${mountedCount}`);
+
+    // 11f. SSE drag protection: external commit during active drag must not break tether; flushes on release
+    await browser.click("#ic-zoom-reset");
+    await browser.click("#ic-focus-head");
+    await new Promise((r) => setTimeout(r, 700));
+    const headSticky = await browser.evaluate(`(() => {
+      const el = document.querySelector('.ic-sticky[data-branch-name="main"]');
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    assert.ok(headSticky, "expected main sticky on canvas for SSE drag test");
+    await browser.dispatchMouse("mouseMoved", headSticky.x, headSticky.y);
+    await browser.dispatchMouse("mousePressed", headSticky.x, headSticky.y, { button: "left", clickCount: 1 });
+    await browser.dispatchMouse("mouseMoved", headSticky.x + 80, headSticky.y + 40, { button: "left", buttons: 1 });
+    await browser.waitFor('document.getElementById("ic-ghost-tether").hasAttribute("hidden") === false', 4_000);
+
+    git(repoLargeDir, ["commit", "--allow-empty", "-m", "e2e-sse-during-drag"]);
+    await new Promise((r) => setTimeout(r, 1200));
+    const tetherStillVisible = await browser.evaluate('document.getElementById("ic-ghost-tether").hasAttribute("hidden") === false');
+    assert.equal(tetherStillVisible, true, "SSE refresh must NOT interrupt an active drag session");
+
+    await browser.dispatchMouse("mouseReleased", vpBox.x + 40, vpBox.y + 40, { button: "left", clickCount: 1 });
+    await browser.waitFor(
+      '(document.getElementById("local-canvas-host")?.textContent || document.body.textContent || "").includes("e2e-sse-during-drag")',
+      8_000
+    );
+    console.log(`PASS 11/11: minimap, overview, Alt box-zoom, culling (${mountedCount} nodes), and SSE drag guard`);
 
     console.log(`E2E SMOKE PASSED in ${((Date.now() - startedAt) / 1000).toFixed(2)}s`);
   } finally {

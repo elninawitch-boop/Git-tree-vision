@@ -206,15 +206,23 @@ export async function launchHeadlessBrowser(options = {}) {
     );
   }
 
-  async function dragPoints(from, to, steps = 10) {
+  async function dispatchMouse(type, x, y, extra = {}) {
     await send(
       "Input.dispatchMouseEvent",
-      { type: "mouseMoved", x: from.x, y: from.y },
+      { type, x, y, ...extra },
+      sessionId
+    );
+  }
+
+  async function dragPoints(from, to, steps = 10, modifiers = 0) {
+    await send(
+      "Input.dispatchMouseEvent",
+      { type: "mouseMoved", x: from.x, y: from.y, modifiers },
       sessionId
     );
     await send(
       "Input.dispatchMouseEvent",
-      { type: "mousePressed", x: from.x, y: from.y, button: "left", clickCount: 1 },
+      { type: "mousePressed", x: from.x, y: from.y, button: "left", clickCount: 1, modifiers },
       sessionId
     );
     await sleep(60);
@@ -223,7 +231,7 @@ export async function launchHeadlessBrowser(options = {}) {
       const y = from.y + ((to.y - from.y) * i) / steps;
       await send(
         "Input.dispatchMouseEvent",
-        { type: "mouseMoved", x, y, button: "left", buttons: 1 },
+        { type: "mouseMoved", x, y, button: "left", buttons: 1, modifiers },
         sessionId
       );
       await sleep(20);
@@ -231,7 +239,7 @@ export async function launchHeadlessBrowser(options = {}) {
     await sleep(60);
     await send(
       "Input.dispatchMouseEvent",
-      { type: "mouseReleased", x: to.x, y: to.y, button: "left", clickCount: 1 },
+      { type: "mouseReleased", x: to.x, y: to.y, button: "left", clickCount: 1, modifiers },
       sessionId
     );
   }
@@ -255,5 +263,5 @@ export async function launchHeadlessBrowser(options = {}) {
     }
   }
 
-  return { navigate, evaluate, waitFor, click, dragPoints, close };
+  return { navigate, evaluate, waitFor, click, dragPoints, dispatchMouse, close };
 }

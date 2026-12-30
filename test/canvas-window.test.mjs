@@ -237,4 +237,48 @@ describe("Task 3.1 smart canvas windowing & boundary anchors", () => {
       env.cleanup();
     }
   });
+
+  it("recovers short merged side-branch arcs so merged feature branches stay on separate lanes", async () => {
+    const env = createTempRepo({ withCommits: false });
+    try {
+      fs.writeFileSync(path.join(env.repo, "base.txt"), "init\n", "utf8");
+      git(env.repo, ["add", "base.txt"]);
+      git(env.repo, ["commit", "-m", "initial commit"]);
+
+      git(env.repo, ["checkout", "-b", "feat/merged-arc"]);
+      for (let i = 1; i <= 3; i++) {
+        fs.writeFileSync(path.join(env.repo, `arc-${i}.txt`), `${i}\n`, "utf8");
+        git(env.repo, ["add", `arc-${i}.txt`]);
+        git(env.repo, ["commit", "-m", `merged arc #${i}`]);
+      }
+      const arcTipSha = git(env.repo, ["rev-parse", "HEAD"]).trim();
+
+      git(env.repo, ["checkout", "main"]);
+      fs.writeFileSync(path.join(env.repo, "main-side.txt"), "main\n", "utf8");
+      git(env.repo, ["add", "main-side.txt"]);
+      git(env.repo, ["commit", "-m", "main diverge commit"]);
+      git(env.repo, ["merge", "--no-ff", "feat/merged-arc", "-m", "Merge branch 'feat/merged-arc'"]);
+
+      const insp = await env.engine.inspectLocalPath(env.repo);
+      const res = await env.engine.localGraphOp({
+        op: "canvas_data",
+        repositoryId: insp.repoId,
+        repoPath: env.repo
+      });
+      const data = res.data;
+      const mergedBranch = data.localBranches.find((b) => b.name === "feat/merged-arc");
+      assert.ok(mergedBranch, "expected feat/merged-arc in localBranches");
+      assert.equal(mergedBranch.inWindow, true, "expected merged feature branch tip to be inWindow");
+      assert.ok(data.commits.some((c) => c.oid === arcTipSha), "expected merged arc tip commit");
+
+      const layout = layoutCanvasGraph(data);
+      assertValidLayout(layout, "merged side-branch arc");
+      assert.ok(
+        (layout.nodeMap.get(arcTipSha)?.lane ?? 0) > 0,
+        `expected merged branch tip on lane > 0, got lane=${layout.nodeMap.get(arcTipSha)?.lane}`
+      );
+    } finally {
+      env.cleanup();
+    }
+  });
 });

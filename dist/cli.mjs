@@ -22421,6 +22421,58 @@ async function buildLocalCanvasData(ctx, repoRoot, optionsOrLimit) {
         if (!commitMap.has(c.oid)) commitMap.set(c.oid, c);
       }
     }
+    if (branchTips > 0 && spineCommits.length > 0) {
+      const MAX_MERGED_ARCS = 6;
+      const MAX_MERGED_SIDE_COMMITS = 24;
+      const mergeSideQueries = [];
+      let seenMerges = 0;
+      for (const c of spineCommits) {
+        if (seenMerges >= MAX_MERGED_ARCS) break;
+        if (c.parents.length <= 1) continue;
+        const firstParent = c.parents[0];
+        if (!commitMap.has(firstParent)) continue;
+        let hasMissingSide = false;
+        for (const sideParent of c.parents.slice(1)) {
+          if (!commitMap.has(sideParent)) {
+            mergeSideQueries.push({ sideParent, firstParent });
+            hasMissingSide = true;
+          }
+        }
+        if (hasMissingSide) seenMerges += 1;
+      }
+      if (mergeSideQueries.length > 0) {
+        const mergedResults = await Promise.all(
+          mergeSideQueries.map(
+            ({ sideParent, firstParent }) => ctx.runGit(
+              repoRoot,
+              [
+                "--no-optional-locks",
+                "log",
+                "--topo-order",
+                `--max-count=${branchCommitDepth}`,
+                LOG_FORMAT,
+                sideParent,
+                "--not",
+                firstParent,
+                "--"
+              ],
+              { allowFailure: true }
+            )
+          )
+        );
+        let addedMerged = 0;
+        for (const res of mergedResults) {
+          if (res.code !== 0 || addedMerged >= MAX_MERGED_SIDE_COMMITS) continue;
+          for (const c of parseLogCommits(res.stdout)) {
+            if (addedMerged >= MAX_MERGED_SIDE_COMMITS) break;
+            if (!commitMap.has(c.oid)) {
+              commitMap.set(c.oid, c);
+              addedMerged += 1;
+            }
+          }
+        }
+      }
+    }
     if (branchTips > 0) {
       const unmergedRes = await ctx.runGit(
         repoRoot,

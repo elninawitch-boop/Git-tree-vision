@@ -3,6 +3,9 @@ import { escapeHtml, shortSha } from "./render-github";
 import { triggerForceFeedback } from "./tactile";
 import type { Transport } from "./transport";
 import {
+  CANVAS_MAX_ZOOM,
+  CANVAS_MIN_ZOOM,
+  computeCanvasFilterMatches,
   layoutCanvasGraph,
   mergeCanvasWindowData,
   type CanvasCommit,
@@ -17,7 +20,6 @@ import {
   openCanvasActionPreviewModal,
   resolveBranchPairOptions,
   type CanvasPreviewConfig,
-  type PreviewOperation,
   type PreviewOption
 } from "./canvas-preview";
 import {
@@ -25,6 +27,14 @@ import {
   renderCanvasShellHtml,
   renderOutOfWindowBranchesModalHtml
 } from "./canvas-render";
+import {
+  createCanvasViewportPool,
+  type CanvasViewportPool
+} from "./canvas-viewport";
+import {
+  createCanvasOverviewController,
+  type CanvasOverviewController
+} from "./canvas-overview";
 
 export {
   layoutCanvasGraph,
@@ -79,6 +89,17 @@ export class InteractiveGitCanvas {
   private lastRepoId: string | null = null;
   private lastRepoPath?: string;
   private windowLoading = false;
+  private overviewMode = false;
+  private minimapOpen = true;
+  private isDragActive = false;
+  private isOverviewGestureActive = false;
+  private activeDragOid: string | null = null;
+  private hoverTargetOid: string | null = null;
+  private pendingData: CanvasData | null = null;
+  private filterMatchOids: Set<string> | null = null;
+  private cameraAnimRaf: number | null = null;
+  private viewportPool: CanvasViewportPool | null = null;
+  private overviewCtrl: CanvasOverviewController | null = null;
   private pairSource: {
     kind: "branch" | "commit";
     sha: string;
@@ -91,11 +112,114 @@ export class InteractiveGitCanvas {
     private readonly callbacks: CanvasCallbacks
   ) {}
 
+  public isDragging(): boolean {
+    return this.isDragActive || this.isOverviewGestureActive;
+  }
+
+  public hasPendingData(): boolean {
+    return this.pendingData !== null;
+  }
+
+  public getMountedNodeCount(): number {
+    return this.viewportPool?.getMountedNodeCount() ?? 0;
+  }
+
+  private flushPendingData(): void {
+    if (this.isDragging() || this.cameraAnimRaf !== null || !this.pendingData) return;
+    const next = this.pendingData;
+    this.pendingData = null;
+    this.setData(next);
+  }
+
+  private cancelCameraAnimation(): void {
+    if (this.cameraAnimRaf !== null) {
+      cancelAnimationFrame(this.cameraAnimRaf);
+      this.cameraAnimRaf = null;
+    }
+  }
+
+  private applyZoomAndScroll(nextZoom: number, nextScrollLeft: number, nextScrollTop: number): void {
+    const layout = this.lastLayout;
+    const viewport = this.container.querySelector<HTMLElement>("#ic-viewport");
+    const stage = this.container.querySelector<HTMLElement>("#ic-stage");
+    const zoomLayer = this.container.querySelector<HTMLElement>("#ic-zoom-layer");
+    const zoomVal = this.container.querySelector<HTMLElement>(".ic-zoom-val");
+    if (!layout || !viewport || !stage || !zoomLayer) return;
+
+    const clampedZoom = Math.max(CANVAS_MIN_ZOOM, Math.min(CANVAS_MAX_ZOOM, +nextZoom.toFixed(2)));
+    this.zoom = clampedZoom;
+    stage.style.width = `${layout.width * clampedZoom}px`;
+    stage.style.height = `${layout.height * clampedZoom}px`;
+    zoomLayer.style.transform = `scale(${clampedZoom})`;
+    if (zoomVal) {
+      zoomVal.textContent = `${Math.round(clampedZoom * 100)}%`;
+    }
+
+    const maxSl = Math.max(0, layout.width * clampedZoom - (viewport.clientWidth || 800));
+    const maxSt = Math.max(0, layout.height * clampedZoom - (viewport.clientHeight || 500));
+    viewport.scrollLeft = Math.max(0, Math.min(maxSl, nextScrollLeft));
+    viewport.scrollTop = Math.max(0, Math.min(maxSt, nextScrollTop));
+
+    this.viewportPool?.scheduleSync();
+    this.overviewCtrl?.scheduleDraw();
+  }
+
+  private animateCameraTo(
+    targetZoom: number,
+    targetScrollLeft: number,
+    targetScrollTop: number,
+    durationMs = 200
+  ): void {
+    this.cancelCameraAnimation();
+    const layout = this.lastLayout;
+    const viewport = this.container.querySelector<HTMLElement>("#ic-viewport");
+    if (!layout || !viewport) return;
+
+    const startZoom = this.zoom;
+    const startSl = viewport.scrollLeft;
+    const startSt = viewport.scrollTop;
+    const endZoom = Math.max(CANVAS_MIN_ZOOM, Math.min(CANVAS_MAX_ZOOM, +targetZoom.toFixed(2)));
+    const maxSl = Math.max(0, layout.width * endZoom - (viewport.clientWidth || 800));
+    const maxSt = Math.max(0, layout.height * endZoom - (viewport.clientHeight || 500));
+    const endSl = Math.max(0, Math.min(maxSl, targetScrollLeft));
+    const endSt = Math.max(0, Math.min(maxSt, targetScrollTop));
+
+    const startTime = performance.now();
+    const step = (now: number) => {
+      const t = Math.max(0, Math.min(1, (now - startTime) / durationMs));
+      const e = 1 - Math.pow(1 - t, 3);
+      this.applyZoomAndScroll(
+        startZoom + (endZoom - startZoom) * e,
+        startSl + (endSl - startSl) * e,
+        startSt + (endSt - startSt) * e
+      );
+      if (t < 1) {
+        this.cameraAnimRaf = requestAnimationFrame(step);
+      } else {
+        this.cameraAnimRaf = null;
+        this.viewportPool?.syncNow();
+        this.overviewCtrl?.draw();
+        this.flushPendingData();
+      }
+    };
+    this.cameraAnimRaf = requestAnimationFrame(step);
+  }
+
   public setData(data: CanvasData): void {
-    if (this.pairSource) {
-      const repoChanged = this.data && this.data.repoId !== data.repoId;
+    if (this.isDragging()) {
+      this.pendingData = data;
+      return;
+    }
+    this.pendingData = null;
+
+    if (this.data && this.data.repoId !== data.repoId) {
+      this.overviewMode = false;
+      this.selectedOid = null;
+      this.pairSource = null;
+      this.filterMatchOids = null;
+    } else if (this.pairSource) {
       const missingSha = !data.commits.some((c) => c.oid === this.pairSource!.sha);
-      if (repoChanged || missingSha) {
+      if (missingSha) {
         this.pairSource = null;
       }
     }
@@ -151,6 +275,8 @@ export class InteractiveGitCanvas {
         const viewport = this.container.querySelector<HTMLElement>(".ic-viewport");
         if (viewport && afterX !== undefined) {
           viewport.scrollLeft += (afterX - beforeX) * this.zoom;
+          this.viewportPool?.syncNow();
+          this.overviewCtrl?.draw();
         }
       }
       if (added > 0) {
@@ -274,6 +400,12 @@ export class InteractiveGitCanvas {
   }
 
   public render(): void {
+    this.cancelCameraAnimation();
+    this.viewportPool?.dispose();
+    this.viewportPool = null;
+    this.overviewCtrl?.dispose();
+    this.overviewCtrl = null;
+
     const data = this.data;
     if (!data) {
       this.container.innerHTML = `<div class="ic-empty">正在准备交互画布…</div>`;
@@ -304,12 +436,14 @@ export class InteractiveGitCanvas {
       pairMode: this.pairMode,
       pairSource: this.pairSource,
       canAskAiConflict: !this.callbacks.canAskAiConflict || this.callbacks.canAskAiConflict(),
-      filterQuery: this.filterQuery
+      filterQuery: this.filterQuery,
+      overviewMode: this.overviewMode,
+      minimapOpen: this.minimapOpen
     });
 
     const viewport = this.container.querySelector<HTMLElement>("#ic-viewport")!;
     if (!prevViewport) {
-      this.focusHead();
+      this.focusCommit(data.headSha, "auto");
     } else {
       viewport.scrollLeft = prevScrollLeft;
       viewport.scrollTop = prevScrollTop;
@@ -320,63 +454,110 @@ export class InteractiveGitCanvas {
 
   private bindInteractions(viewport: HTMLElement, layout: ReturnType<typeof layoutCanvasGraph>): void {
     const data = this.data!;
+    const canvasBody = this.container.querySelector<HTMLElement>("#ic-canvas-body")!;
     const zoomLayer = this.container.querySelector<HTMLElement>("#ic-zoom-layer")!;
+    const edgesLayer = this.container.querySelector<SVGGElement>("#ic-edges-layer")!;
+    const overlay = this.container.querySelector<HTMLElement>("#ic-overlay")!;
     const ghostTether = this.container.querySelector<SVGPathElement>("#ic-ghost-tether")!;
+    const minimapWrap = this.container.querySelector<HTMLElement>("#ic-minimap-wrap")!;
+    const minimapCard = this.container.querySelector<HTMLElement>("#ic-minimap-card")!;
+    const minimapCanvas = this.container.querySelector<HTMLCanvasElement>("#ic-minimap-canvas")!;
+    const minimapExpandBtn = this.container.querySelector<HTMLElement>("#ic-minimap-expand")!;
+    const overviewLayer = this.container.querySelector<HTMLElement>("#ic-overview-layer")!;
+    const overviewCanvas = this.container.querySelector<HTMLCanvasElement>("#ic-overview-canvas")!;
+    const boxZoomRect = this.container.querySelector<HTMLElement>("#ic-box-zoom-rect")!;
+    const overviewBtn = this.container.querySelector<HTMLButtonElement>("#ic-overview-btn");
+    const minimapToggleBtn = this.container.querySelector<HTMLButtonElement>("#ic-minimap-toggle");
+
+    const getPinnedOids = (): Set<string> => {
+      const pinned = new Set<string>();
+      if (this.selectedOid) pinned.add(this.selectedOid);
+      if (this.pairSource?.sha) pinned.add(this.pairSource.sha);
+      if (this.activeDragOid) pinned.add(this.activeDragOid);
+      if (this.hoverTargetOid) pinned.add(this.hoverTargetOid);
+      return pinned;
+    };
+
+    const viewportPool = createCanvasViewportPool({
+      data,
+      layout,
+      viewport,
+      edgesLayer,
+      overlay,
+      getZoom: () => this.zoom,
+      getIsDark: () => document.body.classList.contains("dark"),
+      getSelectedOid: () => this.selectedOid,
+      getPairSource: () => this.pairSource,
+      getPinnedOids,
+      getActiveDragOid: () => this.activeDragOid,
+      getFilterMatchOids: () => this.filterMatchOids,
+      getHoverTargetOid: () => this.hoverTargetOid
+    });
+    this.viewportPool = viewportPool;
+
+    const syncOverviewToolbarState = () => {
+      if (overviewBtn) {
+        overviewBtn.classList.toggle("active-util", this.overviewMode);
+        overviewBtn.textContent = this.overviewMode ? "← 返回细节" : "🗺 鸟瞰总览";
+      }
+      if (minimapToggleBtn) {
+        minimapToggleBtn.hidden = this.overviewMode;
+        minimapToggleBtn.classList.toggle("active-util", this.minimapOpen && !this.overviewMode);
+        minimapToggleBtn.textContent = this.minimapOpen ? "收起缩略图" : "缩略图";
+      }
+    };
+
+    const overviewCtrl = createCanvasOverviewController({
+      data,
+      layout,
+      canvasBody,
+      viewport,
+      minimapWrap,
+      minimapCard,
+      minimapCanvas,
+      minimapExpandBtn,
+      overviewLayer,
+      overviewCanvas,
+      boxZoomRect,
+      getZoom: () => this.zoom,
+      getIsDark: () => document.body.classList.contains("dark"),
+      getSelectedOid: () => this.selectedOid,
+      getFilterMatchOids: () => this.filterMatchOids,
+      getOverviewMode: () => this.overviewMode,
+      getMinimapOpen: () => this.minimapOpen,
+      setOverviewMode: (open) => {
+        this.overviewMode = open;
+        syncOverviewToolbarState();
+        overviewCtrl.syncModeVisibility();
+        overviewCtrl.draw();
+      },
+      setGestureActive: (active) => {
+        this.isOverviewGestureActive = active;
+        if (!active) {
+          this.flushPendingData();
+        }
+      },
+      applyZoomAndScroll: (z, sl, st) => this.applyZoomAndScroll(z, sl, st),
+      animateCameraTo: (z, sl, st, dur) => this.animateCameraTo(z, sl, st, dur)
+    });
+    this.overviewCtrl = overviewCtrl;
 
     // Toolbar controls
     const filterInput = this.container.querySelector<HTMLInputElement>("#ic-filter-input");
     const filterCount = this.container.querySelector<HTMLElement>("#ic-filter-count");
     const applyCanvasFilter = () => {
-      const q = this.filterQuery.trim().toLowerCase();
-      const anchors = this.container.querySelectorAll<HTMLElement>(".ic-node-anchor");
-      if (!q) {
-        anchors.forEach((a) => {
-          a.classList.remove("is-filter-dim", "is-filter-match");
-        });
-        if (filterCount) filterCount.hidden = true;
-        return;
-      }
-      const commitMap = new Map(data.commits.map((c) => [c.oid, c]));
-      const refsBySha = new Map<string, string[]>();
-      const addRef = (sha: string, name: string) => {
-        const list = refsBySha.get(sha) ?? [];
-        list.push(name);
-        refsBySha.set(sha, list);
-      };
-      for (const b of data.localBranches) addRef(b.sha, b.name);
-      for (const r of data.remoteBranches) addRef(r.sha, r.name);
-      for (const t of data.tags) addRef(t.sha, t.name);
-
-      let matched = 0;
-      let total = 0;
-      anchors.forEach((a) => {
-        const oid = a.dataset.nodeOid || "";
-        if (oid === "__WORKTREE__") {
-          a.classList.add("is-filter-dim");
-          a.classList.remove("is-filter-match");
-          return;
-        }
-        total += 1;
-        const c = commitMap.get(oid);
-        const refs = refsBySha.get(oid) ?? [];
-        const hay = [
-          oid,
-          c?.subject || "",
-          c?.authorName || "",
-          c?.authorEmail || "",
-          ...refs
-        ]
-          .join("\n")
-          .toLowerCase();
-        const isHit = hay.includes(q);
-        a.classList.toggle("is-filter-match", isHit);
-        a.classList.toggle("is-filter-dim", !isHit);
-        if (isHit) matched += 1;
-      });
+      const result = computeCanvasFilterMatches(data, this.filterQuery);
+      this.filterMatchOids = result ? result.matchedOids : null;
       if (filterCount) {
-        filterCount.textContent = `${matched}/${total}`;
-        filterCount.hidden = false;
+        if (result) {
+          filterCount.textContent = `${result.matchedOids.size}/${result.totalCommits}`;
+          filterCount.hidden = false;
+        } else {
+          filterCount.hidden = true;
+        }
       }
+      viewportPool.updateFilterVisuals();
+      overviewCtrl.scheduleDraw();
     };
     filterInput?.addEventListener("input", () => {
       this.filterQuery = filterInput.value;
@@ -386,6 +567,60 @@ export class InteractiveGitCanvas {
       this.callbacks.onOpenCommitSearch?.(this.filterQuery.trim());
     });
     applyCanvasFilter();
+
+    // Synchronously mount visible nodes/edges on frame 0 and draw minimap/overview
+    viewportPool.syncNow();
+    overviewCtrl.resizeAndDraw();
+
+    const onViewportScroll = () => {
+      viewportPool.scheduleSync();
+      overviewCtrl.scheduleDraw();
+    };
+    viewport.addEventListener("scroll", onViewportScroll, { passive: true });
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      resizeObserver = new ResizeObserver(() => {
+        viewportPool.scheduleSync();
+        overviewCtrl.resizeAndDraw();
+      });
+      resizeObserver.observe(canvasBody);
+    }
+
+    overviewBtn?.addEventListener("click", () => {
+      triggerForceFeedback("press");
+      this.overviewMode = !this.overviewMode;
+      syncOverviewToolbarState();
+      overviewCtrl.syncModeVisibility();
+      overviewCtrl.resizeAndDraw();
+    });
+
+    this.container.querySelector("#ic-overview-exit")?.addEventListener("click", () => {
+      triggerForceFeedback("press");
+      this.overviewMode = false;
+      syncOverviewToolbarState();
+      overviewCtrl.syncModeVisibility();
+      overviewCtrl.draw();
+    });
+
+    const toggleMinimap = (open: boolean) => {
+      this.minimapOpen = open;
+      syncOverviewToolbarState();
+      overviewCtrl.syncModeVisibility();
+      if (open) overviewCtrl.resizeAndDraw();
+    };
+
+    minimapToggleBtn?.addEventListener("click", () => {
+      triggerForceFeedback("press");
+      toggleMinimap(!this.minimapOpen);
+    });
+    this.container.querySelector("#ic-minimap-collapse")?.addEventListener("click", () => {
+      toggleMinimap(false);
+    });
+    this.container.querySelector("#ic-minimap-expand")?.addEventListener("click", () => {
+      triggerForceFeedback("press");
+      toggleMinimap(true);
+    });
 
     this.container.querySelector("#ic-pair-mode-btn")?.addEventListener("click", () => {
       triggerForceFeedback("press");
@@ -433,25 +668,42 @@ export class InteractiveGitCanvas {
       void this.resetToHeadWindow();
     });
 
-    this.container.querySelectorAll<HTMLButtonElement>("[data-expand-anchor]").forEach((btn) => {
-      btn.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        const anchorOid = btn.dataset.expandAnchor;
-        const fromOid = btn.dataset.expandFrom;
-        if (anchorOid) {
-          triggerForceFeedback("press");
-          void this.expandFromAnchor(anchorOid, fromOid);
-        }
-      });
+    // Delegated click handler for ancestor expansion buttons on pooled nodes
+    overlay.addEventListener("click", (ev) => {
+      const btn = (ev.target as HTMLElement | null)?.closest<HTMLButtonElement>("[data-expand-anchor]");
+      if (!btn) return;
+      ev.stopPropagation();
+      const anchorOid = btn.dataset.expandAnchor;
+      const fromOid = btn.dataset.expandFrom;
+      if (anchorOid) {
+        triggerForceFeedback("press");
+        void this.expandFromAnchor(anchorOid, fromOid);
+      }
     });
 
+    const zoomAroundCenter = (nextZoom: number) => {
+      const prevZ = this.zoom;
+      const clampedZ = Math.max(CANVAS_MIN_ZOOM, Math.min(CANVAS_MAX_ZOOM, +nextZoom.toFixed(2)));
+      if (clampedZ === prevZ) return;
+      const vw = viewport.clientWidth || 800;
+      const vh = viewport.clientHeight || 500;
+      const centerWorldX = (viewport.scrollLeft + vw * 0.5) / prevZ;
+      const centerWorldY = (viewport.scrollTop + vh * 0.5) / prevZ;
+      this.applyZoomAndScroll(
+        clampedZ,
+        centerWorldX * clampedZ - vw * 0.5,
+        centerWorldY * clampedZ - vh * 0.5
+      );
+    };
+
     this.container.querySelector("#ic-zoom-out")?.addEventListener("click", () => {
-      this.zoom = Math.max(0.6, +(this.zoom - 0.15).toFixed(2));
-      this.render();
+      zoomAroundCenter(this.zoom - 0.15);
+    });
+    this.container.querySelector("#ic-zoom-reset")?.addEventListener("click", () => {
+      zoomAroundCenter(1.0);
     });
     this.container.querySelector("#ic-zoom-in")?.addEventListener("click", () => {
-      this.zoom = Math.min(1.45, +(this.zoom + 0.15).toFixed(2));
-      this.render();
+      zoomAroundCenter(this.zoom + 0.15);
     });
 
     this.container.querySelector("#ic-conflict-abort")?.addEventListener("click", () => {
@@ -704,10 +956,11 @@ export class InteractiveGitCanvas {
     let panScrollTop = 0;
 
     viewport.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0) return;
+      if (e.button !== 0 || e.altKey) return;
       const target = e.target as HTMLElement | null;
       if (target?.closest("[data-drag-kind], .ic-circle, button")) return;
       panning = true;
+      this.isDragActive = true;
       panStartX = e.clientX;
       panStartY = e.clientY;
       panScrollLeft = viewport.scrollLeft;
@@ -781,6 +1034,7 @@ export class InteractiveGitCanvas {
       clearDropHighlights();
       drag.hoverTargetOid = undefined;
       drag.hoverTargetBranch = undefined;
+      this.hoverTargetOid = null;
 
       // Hit-test sticky targets first (branch-on-branch drop), then commit circles
       const elUnder = document.elementFromPoint(clampedX, clampedY) as HTMLElement | null;
@@ -800,6 +1054,7 @@ export class InteractiveGitCanvas {
         }
         drag.hoverTargetBranch = tBranch;
         drag.hoverTargetOid = tOid;
+        this.hoverTargetOid = tOid;
       } else {
         // Magnetic snap to closest commit node within 38px
         let bestNode: PositionedNode | null = null;
@@ -824,6 +1079,7 @@ export class InteractiveGitCanvas {
             anchor?.classList.add("drop-target");
           }
           drag.hoverTargetOid = bestNode.commit.oid;
+          this.hoverTargetOid = bestNode.commit.oid;
         }
       }
 
@@ -908,41 +1164,46 @@ export class InteractiveGitCanvas {
       }
     };
 
-    this.container.querySelectorAll<HTMLElement>("[data-drag-kind]").forEach((el) => {
-      el.addEventListener("pointerdown", (e) => {
-        if (e.button !== 0) return;
-        e.preventDefault();
-        e.stopPropagation();
-        try {
-          el.setPointerCapture(e.pointerId);
-        } catch {
-          // Ignore if pointer capture is unsupported
-        }
+    // Delegated pointerdown handler for drag handles on pooled nodes
+    overlay.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || e.altKey) return;
+      const el = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-drag-kind]");
+      if (!el) return;
+      e.preventDefault();
+      e.stopPropagation();
+      try {
+        el.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if pointer capture is unsupported
+      }
 
-        const kind = el.dataset.dragKind as DragKind;
-        const originSha = el.dataset.originSha || "";
-        const originNode = layout.nodeMap.get(originSha);
-        const pt = originNode ? { x: originNode.x, y: originNode.y } : toCanvasCoords(e.clientX, e.clientY);
+      const kind = el.dataset.dragKind as DragKind;
+      const originSha = el.dataset.originSha || "";
+      const originNode = layout.nodeMap.get(originSha);
+      const pt = originNode ? { x: originNode.x, y: originNode.y } : toCanvasCoords(e.clientX, e.clientY);
 
-        lastClientX = e.clientX;
-        lastClientY = e.clientY;
-        smoothDx = 0;
-        smoothDy = 0;
+      lastClientX = e.clientX;
+      lastClientY = e.clientY;
+      smoothDx = 0;
+      smoothDy = 0;
 
-        drag = {
-          kind,
-          el,
-          pointerId: e.pointerId,
-          originSha,
-          branchName: el.dataset.branchName,
-          isCurrent: el.dataset.isCurrent === "true",
-          startX: e.clientX,
-          startY: e.clientY,
-          moved: false,
-          startCanvasX: pt.x,
-          startCanvasY: pt.y
-        };
-      });
+      this.isDragActive = true;
+      this.activeDragOid = originSha || null;
+      this.hoverTargetOid = null;
+
+      drag = {
+        kind,
+        el,
+        pointerId: e.pointerId,
+        originSha,
+        branchName: el.dataset.branchName,
+        isCurrent: el.dataset.isCurrent === "true",
+        startX: e.clientX,
+        startY: e.clientY,
+        moved: false,
+        startCanvasX: pt.x,
+        startCanvasY: pt.y
+      };
     });
 
     const onPointerMove = (e: PointerEvent) => {
@@ -972,14 +1233,23 @@ export class InteractiveGitCanvas {
     };
 
     const cleanupDragSession = (): DragSession | null => {
+      const wasPanning = panning;
       if (panning) {
         panning = false;
         viewport.classList.remove("is-panning");
       }
       stopAutoScroll();
-      if (!drag) return null;
+      if (!drag) {
+        if (wasPanning) {
+          this.isDragActive = false;
+        }
+        return null;
+      }
       const session = drag;
       drag = null;
+      this.isDragActive = false;
+      this.activeDragOid = null;
+      this.hoverTargetOid = null;
       releaseDragCapture(session);
       session.el.classList.remove("is-dragging");
       clearDropHighlights();
@@ -991,22 +1261,28 @@ export class InteractiveGitCanvas {
       const pe = e as PointerEvent;
       if (drag && typeof pe.pointerId === "number" && pe.pointerId !== drag.pointerId) return;
       cleanupDragSession();
+      this.flushPendingData();
     };
 
     const onPointerUp = (e: PointerEvent) => {
       const session = cleanupDragSession();
-      if (!session) return;
+      if (!session) {
+        this.flushPendingData();
+        return;
+      }
 
       if (!session.moved) {
         if (session.kind === "commit" && session.el.classList.contains("ic-circle")) {
           const oid = session.el.dataset.circleOid || session.originSha;
-          if (!oid || oid === "__WORKTREE__") return;
+          if (!oid || oid === "__WORKTREE__") {
+            this.flushPendingData();
+            return;
+          }
           this.selectedOid = oid;
           const node = layout.nodeMap.get(oid);
           if (node) this.callbacks.onSelectCommit(node.commit);
-          this.container.querySelectorAll<HTMLElement>(".ic-node-anchor").forEach((el) => {
-            el.classList.toggle("is-selected", el.dataset.nodeOid === oid);
-          });
+          viewportPool.updateSelectionVisuals();
+          overviewCtrl.scheduleDraw();
           if (this.pairMode || e.shiftKey || Boolean(this.pairSource)) {
             handlePairPick({ kind: "commit", sha: oid });
           }
@@ -1024,6 +1300,7 @@ export class InteractiveGitCanvas {
         } else if (session.kind === "fork") {
           this.callbacks.onOpenNewBranchModal(session.originSha);
         }
+        this.flushPendingData();
         return;
       }
 
@@ -1032,6 +1309,7 @@ export class InteractiveGitCanvas {
       if (session.kind === "fork") {
         // Dragging "+" out creates a branch starting at originSha
         this.callbacks.onOpenNewBranchModal(session.originSha);
+        this.flushPendingData();
         return;
       }
 
@@ -1052,11 +1330,15 @@ export class InteractiveGitCanvas {
             targetSha: session.hoverTargetOid
           });
         }
+        this.flushPendingData();
         return;
       }
 
       if (session.kind === "commit") {
-        if (!session.hoverTargetOid && !session.hoverTargetBranch) return;
+        if (!session.hoverTargetOid && !session.hoverTargetBranch) {
+          this.flushPendingData();
+          return;
+        }
         const tipBr =
           !session.hoverTargetBranch && session.hoverTargetOid
             ? data.localBranches.find((b) => b.sha === session.hoverTargetOid && b.name === data.currentBranch) ||
@@ -1065,9 +1347,11 @@ export class InteractiveGitCanvas {
         const destBranch = session.hoverTargetBranch || tipBr?.name;
         if (!destBranch) {
           this.callbacks.onShowToast("请将「⇢」拖到目标分支的便利贴或末端节点上");
+          this.flushPendingData();
           return;
         }
         openCommitToBranchPreview(session.originSha, destBranch, session.hoverTargetOid);
+        this.flushPendingData();
         return;
       }
 
@@ -1091,7 +1375,10 @@ export class InteractiveGitCanvas {
           }
         } else if (session.hoverTargetOid) {
           const dstSha = session.hoverTargetOid;
-          if (dstSha === srcSha) return;
+          if (dstSha === srcSha) {
+            this.flushPendingData();
+            return;
+          }
           const matchingBranch =
             data.localBranches.find((b) => b.sha === dstSha && b.name === data.currentBranch && b.name !== srcBranch) ||
             data.localBranches.find((b) => b.sha === dstSha && b.name !== srcBranch);
@@ -1122,13 +1409,21 @@ export class InteractiveGitCanvas {
           }
         }
       }
+      this.flushPendingData();
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && (this.pairMode || this.pairSource)) {
-        this.pairMode = false;
-        this.pairSource = null;
-        this.render();
+      if (e.key === "Escape") {
+        if (this.overviewMode) {
+          this.overviewMode = false;
+          syncOverviewToolbarState();
+          overviewCtrl.syncModeVisibility();
+          overviewCtrl.draw();
+        } else if (this.pairMode || this.pairSource) {
+          this.pairMode = false;
+          this.pairSource = null;
+          this.render();
+        }
       }
     };
 
@@ -1139,10 +1434,15 @@ export class InteractiveGitCanvas {
     window.addEventListener("lostpointercapture", onPointerCancel, { once: false });
     window.addEventListener("keydown", onKeyDown);
 
-    // Clean up window listeners when canvas is re-rendered
+    // Clean up window listeners and controllers when canvas is re-rendered
     const observer = new MutationObserver(() => {
       if (!viewport.isConnected) {
         cleanupDragSession();
+        this.cancelCameraAnimation();
+        viewportPool.dispose();
+        overviewCtrl.dispose();
+        resizeObserver?.disconnect();
+        viewport.removeEventListener("scroll", onViewportScroll);
         viewport.removeEventListener("dragstart", onDragStart);
         viewport.removeEventListener("lostpointercapture", onPointerCancel);
         window.removeEventListener("pointermove", onPointerMove);

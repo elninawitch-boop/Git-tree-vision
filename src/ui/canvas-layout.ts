@@ -91,20 +91,31 @@ export function layoutCanvasGraph(data: CanvasData): {
   }
 
   const byOid = new Map(rawCommits.map((c) => [c.oid, c]));
-  // Reverse to oldest-first topological order
+  // Reverse to oldest-first topological order (explicit iterative post-order DFS to prevent stack overflow on 50k+ linear chains)
   const ordered: CanvasCommit[] = [];
-  const visited = new Set<string>();
-  const visit = (c: CanvasCommit) => {
-    if (visited.has(c.oid)) return;
-    visited.add(c.oid);
-    for (const pOid of c.parents) {
-      const parent = byOid.get(pOid);
-      if (parent) visit(parent);
-    }
-    ordered.push(c);
-  };
+  const visitState = new Map<string, 1 | 2>();
+  const dfsStack: Array<{ commit: CanvasCommit; parentIdx: number }> = [];
   for (let i = rawCommits.length - 1; i >= 0; i--) {
-    visit(rawCommits[i]!);
+    const start = rawCommits[i]!;
+    if (visitState.has(start.oid)) continue;
+    visitState.set(start.oid, 1);
+    dfsStack.push({ commit: start, parentIdx: 0 });
+    while (dfsStack.length > 0) {
+      const frame = dfsStack[dfsStack.length - 1]!;
+      const parents = frame.commit.parents;
+      if (frame.parentIdx < parents.length) {
+        const pOid = parents[frame.parentIdx++]!;
+        const parent = byOid.get(pOid);
+        if (parent && !visitState.has(parent.oid)) {
+          visitState.set(parent.oid, 1);
+          dfsStack.push({ commit: parent, parentIdx: 0 });
+        }
+      } else {
+        dfsStack.pop();
+        visitState.set(frame.commit.oid, 2);
+        ordered.push(frame.commit);
+      }
+    }
   }
 
   // Compute topological X column (strictly > all visible parents)
@@ -149,14 +160,24 @@ export function layoutCanvasGraph(data: CanvasData): {
   }
 
   const localBranchTipOids = new Set(data.localBranches.map((b) => b.sha).filter(Boolean));
+  // Precompute remote branch name suffix set and per-local-branch lookup map so sort() runs in O(1).
   // Match the branch part after the remote name exactly so local "fix" does not match "origin/team/fix",
   // while local "team/fix" still matches "origin/team/fix".
+  const remoteBranchNames = new Set<string>();
+  for (const r of data.remoteBranches) {
+    const slash = r.name.indexOf("/");
+    if (slash >= 0) {
+      remoteBranchNames.add(r.name.slice(slash + 1));
+    }
+  }
+  const hasRemoteMap = new Map<string, boolean>();
+  for (const b of data.localBranches) {
+    if (b.name) {
+      hasRemoteMap.set(b.name, remoteBranchNames.has(b.name));
+    }
+  }
   const hasRemoteFor = (branchName: string): boolean =>
-    Boolean(branchName) &&
-    data.remoteBranches.some((r) => {
-      const slash = r.name.indexOf("/");
-      return slash >= 0 && r.name.slice(slash + 1) === branchName;
-    });
+    Boolean(branchName) && (hasRemoteMap.get(branchName) ?? remoteBranchNames.has(branchName));
 
   // Track exact occupied columns per lane so merge-induced column gaps stay reusable.
   const laneCols = new Map<number, Set<number>>();
@@ -413,4 +434,245 @@ export function mergeCanvasWindowData(existing: CanvasData, incoming: CanvasData
     undoTop: incoming.undoTop ?? existing.undoTop,
     ...(windowMeta ? { windowMeta } : {})
   };
+}
+
+export const CANVAS_MIN_ZOOM = 0.35;
+export const CANVAS_MAX_ZOOM = 2.0;
+
+export interface CanvasViewportRect {
+  scrollLeft: number;
+  scrollTop: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  zoom: number;
+  marginScreens?: number;
+  maxUnpinnedNodes?: number;
+}
+
+export interface CanvasCullBounds {
+  viewMinX: number;
+  viewMinY: number;
+  viewMaxX: number;
+  viewMaxY: number;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  centerX: number;
+  centerY: number;
+}
+
+export interface CanvasVisibleSlice {
+  nodes: PositionedNode[];
+  edges: PositionedEdge[];
+  bounds: CanvasCullBounds;
+  truncated: boolean;
+}
+
+export function computeCanvasCullBounds(rect: CanvasViewportRect): CanvasCullBounds {
+  const safeZoom = Math.max(0.1, rect.zoom || 1);
+  const vw = Math.max(1, rect.viewportWidth || 800);
+  const vh = Math.max(1, rect.viewportHeight || 500);
+  const margin = rect.marginScreens ?? 1.0;
+
+  const viewMinX = rect.scrollLeft / safeZoom;
+  const viewMinY = rect.scrollTop / safeZoom;
+  const viewMaxX = viewMinX + vw / safeZoom;
+  const viewMaxY = viewMinY + vh / safeZoom;
+
+  const padX = (vw / safeZoom) * margin + 120;
+  const padY = (vh / safeZoom) * margin + 120;
+
+  return {
+    viewMinX,
+    viewMinY,
+    viewMaxX,
+    viewMaxY,
+    minX: viewMinX - padX,
+    minY: viewMinY - padY,
+    maxX: viewMaxX + padX,
+    maxY: viewMaxY + padY,
+    centerX: (viewMinX + viewMaxX) * 0.5,
+    centerY: (viewMinY + viewMaxY) * 0.5
+  };
+}
+
+export function filterVisibleCanvasItems(
+  layout: ReturnType<typeof layoutCanvasGraph>,
+  rect: CanvasViewportRect,
+  pinnedOids?: ReadonlySet<string>
+): CanvasVisibleSlice {
+  const bounds = computeCanvasCullBounds(rect);
+  const maxUnpinned = Math.max(1, rect.maxUnpinnedNodes ?? 240);
+
+  const pinnedNodes: PositionedNode[] = [];
+  const candidates: PositionedNode[] = [];
+
+  for (const node of layout.nodes) {
+    if (pinnedOids?.has(node.commit.oid)) {
+      pinnedNodes.push(node);
+      continue;
+    }
+    if (node.x >= bounds.minX && node.x <= bounds.maxX && node.y >= bounds.minY && node.y <= bounds.maxY) {
+      candidates.push(node);
+    }
+  }
+
+  let truncated = false;
+  let chosenUnpinned = candidates;
+  if (candidates.length > maxUnpinned) {
+    truncated = true;
+    const inner: PositionedNode[] = [];
+    const outer: PositionedNode[] = [];
+    for (const node of candidates) {
+      const inView =
+        node.x >= bounds.viewMinX &&
+        node.x <= bounds.viewMaxX &&
+        node.y >= bounds.viewMinY &&
+        node.y <= bounds.viewMaxY;
+      if (inView) inner.push(node);
+      else outer.push(node);
+    }
+    const byDist = (a: PositionedNode, b: PositionedNode) => {
+      const da = (a.x - bounds.centerX) ** 2 + (a.y - bounds.centerY) ** 2;
+      const db = (b.x - bounds.centerX) ** 2 + (b.y - bounds.centerY) ** 2;
+      return da - db;
+    };
+    inner.sort(byDist);
+    outer.sort(byDist);
+    chosenUnpinned = inner.length >= maxUnpinned ? inner.slice(0, maxUnpinned) : [...inner, ...outer.slice(0, maxUnpinned - inner.length)];
+  }
+
+  const nodes = pinnedNodes.length > 0 ? [...pinnedNodes, ...chosenUnpinned] : chosenUnpinned;
+  const visibleOidSet = new Set(nodes.map((n) => n.commit.oid));
+
+  const edgeMinX = truncated ? bounds.viewMinX : bounds.minX;
+  const edgeMaxX = truncated ? bounds.viewMaxX : bounds.maxX;
+  const edgeMinY = truncated ? bounds.viewMinY : bounds.minY;
+  const edgeMaxY = truncated ? bounds.viewMaxY : bounds.maxY;
+
+  const edges: PositionedEdge[] = [];
+  for (const edge of layout.edges) {
+    if (visibleOidSet.has(edge.from.commit.oid) || visibleOidSet.has(edge.to.commit.oid)) {
+      edges.push(edge);
+      continue;
+    }
+    const minEx = Math.min(edge.from.x, edge.to.x);
+    const maxEx = Math.max(edge.from.x, edge.to.x);
+    const minEy = Math.min(edge.from.y, edge.to.y);
+    const maxEy = Math.max(edge.from.y, edge.to.y);
+    if (maxEx >= edgeMinX && minEx <= edgeMaxX && maxEy >= edgeMinY && minEy <= edgeMaxY) {
+      edges.push(edge);
+    }
+  }
+
+  return { nodes, edges, bounds, truncated };
+}
+
+export function computeOverviewFitTransform(
+  layoutWidth: number,
+  layoutHeight: number,
+  canvasWidth: number,
+  canvasHeight: number,
+  padding = 24,
+  maxAspectBoost = 1
+): { scale: number; scaleX: number; scaleY: number; offsetX: number; offsetY: number } {
+  const safeLw = Math.max(1, layoutWidth);
+  const safeLh = Math.max(1, layoutHeight);
+  const availW = Math.max(1, canvasWidth - padding * 2);
+  const availH = Math.max(1, canvasHeight - padding * 2);
+  const fitX = availW / safeLw;
+  const fitY = availH / safeLh;
+  const baseScale = Math.min(fitX, fitY);
+  const scaleX = maxAspectBoost > 1 ? Math.min(fitX, baseScale * maxAspectBoost) : baseScale;
+  const scaleY = maxAspectBoost > 1 ? Math.min(fitY, baseScale * maxAspectBoost) : baseScale;
+  const offsetX = (canvasWidth - safeLw * scaleX) * 0.5;
+  const offsetY = (canvasHeight - safeLh * scaleY) * 0.5;
+  return { scale: baseScale, scaleX, scaleY, offsetX, offsetY };
+}
+
+export function computeBoxZoomTarget(
+  boxWorld: { x1: number; y1: number; x2: number; y2: number },
+  viewportWidth: number,
+  viewportHeight: number,
+  layoutWidth: number,
+  layoutHeight: number,
+  minZoom = CANVAS_MIN_ZOOM,
+  maxZoom = CANVAS_MAX_ZOOM
+): { zoom: number; scrollLeft: number; scrollTop: number } {
+  const vw = Math.max(1, viewportWidth);
+  const vh = Math.max(1, viewportHeight);
+  const rawX1 = Math.min(boxWorld.x1, boxWorld.x2);
+  const rawX2 = Math.max(boxWorld.x1, boxWorld.x2);
+  const rawY1 = Math.min(boxWorld.y1, boxWorld.y2);
+  const rawY2 = Math.max(boxWorld.y1, boxWorld.y2);
+
+  // Clamp box coordinates to actual graph bounds so empty margins around a wide/flat
+  // tree never inflate boxH/boxW and crush the computed zoom down to minZoom.
+  let x1: number;
+  let x2: number;
+  if (rawX2 <= 0 || rawX1 >= layoutWidth) {
+    x1 = 0;
+    x2 = layoutWidth;
+  } else {
+    x1 = Math.max(0, rawX1);
+    x2 = Math.min(layoutWidth, rawX2);
+  }
+
+  let y1: number;
+  let y2: number;
+  if (rawY2 <= 0 || rawY1 >= layoutHeight) {
+    y1 = 0;
+    y2 = layoutHeight;
+  } else {
+    y1 = Math.max(0, rawY1);
+    y2 = Math.min(layoutHeight, rawY2);
+  }
+
+  const boxW = Math.max(120, x2 - x1);
+  const boxH = Math.max(100, y2 - y1);
+  const centerX = (x1 + x2) * 0.5;
+  const centerY = (y1 + y2) * 0.5;
+
+  const rawZoom = Math.min(vw / boxW, vh / boxH) * 0.9;
+  const zoom = Math.max(minZoom, Math.min(maxZoom, +rawZoom.toFixed(2)));
+
+  const maxScrollLeft = Math.max(0, layoutWidth * zoom - vw);
+  const maxScrollTop = Math.max(0, layoutHeight * zoom - vh);
+  const scrollLeft = Math.max(0, Math.min(maxScrollLeft, centerX * zoom - vw * 0.5));
+  const scrollTop = Math.max(0, Math.min(maxScrollTop, centerY * zoom - vh * 0.5));
+
+  return { zoom, scrollLeft, scrollTop };
+}
+
+export function computeCanvasFilterMatches(
+  data: CanvasData,
+  query: string
+): { matchedOids: Set<string>; totalCommits: number } | null {
+  const q = query.trim().toLowerCase();
+  if (!q) return null;
+
+  const refsBySha = new Map<string, string[]>();
+  const addRef = (sha: string, name: string) => {
+    const list = refsBySha.get(sha) ?? [];
+    list.push(name);
+    refsBySha.set(sha, list);
+  };
+  for (const b of data.localBranches) addRef(b.sha, b.name);
+  for (const r of data.remoteBranches) addRef(r.sha, r.name);
+  for (const t of data.tags) addRef(t.sha, t.name);
+
+  const matchedOids = new Set<string>();
+  const commits = data.commits || [];
+  for (const c of commits) {
+    const refs = refsBySha.get(c.oid) ?? [];
+    const hay = [c.oid, c.subject || "", c.authorName || "", c.authorEmail || "", ...refs]
+      .join("\n")
+      .toLowerCase();
+    if (hay.includes(q)) {
+      matchedOids.add(c.oid);
+    }
+  }
+
+  return { matchedOids, totalCommits: commits.length };
 }

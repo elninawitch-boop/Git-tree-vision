@@ -1,4 +1,4 @@
-import type { CanvasData, CanvasRef, layoutCanvasGraph } from "./canvas-layout";
+import type { CanvasData, CanvasRef, PositionedNode, layoutCanvasGraph } from "./canvas-layout";
 import { escapeHtml, shortSha } from "./render-github";
 
 const LIGHT_PALETTE = ["#2563eb", "#ea580c", "#16a34a", "#9333ea", "#0891b2", "#db2777", "#ca8a04"];
@@ -23,13 +23,16 @@ export interface CanvasRenderViewState {
   pairSource: { kind: "branch" | "commit"; sha: string; branchName?: string } | null;
   canAskAiConflict: boolean;
   filterQuery: string;
+  overviewMode: boolean;
+  minimapOpen: boolean;
 }
 
-export function renderCanvasShellHtml(
-  data: CanvasData,
-  layout: ReturnType<typeof layoutCanvasGraph>,
-  view: CanvasRenderViewState
-): string {
+export interface CanvasRefIndex {
+  localRefsBySha: Map<string, CanvasRef[]>;
+  remoteRefsBySha: Map<string, CanvasRef[]>;
+}
+
+export function buildCanvasRefIndex(data: CanvasData): CanvasRefIndex {
   const localRefsBySha = new Map<string, CanvasRef[]>();
   for (const b of data.localBranches) {
     const list = localRefsBySha.get(b.sha) ?? [];
@@ -42,7 +45,141 @@ export function renderCanvasShellHtml(
     list.push(r);
     remoteRefsBySha.set(r.sha, list);
   }
+  return { localRefsBySha, remoteRefsBySha };
+}
 
+export function computeCanvasNodeSignature(
+  node: PositionedNode,
+  data: CanvasData,
+  refIndex: CanvasRefIndex,
+  view: Pick<CanvasRenderViewState, "isDark" | "pairSource">
+): string {
+  const oid = node.commit.oid;
+  const isHead = !node.isWorktree && oid === data.headSha;
+  const locals = node.isWorktree ? [] : refIndex.localRefsBySha.get(oid) ?? [];
+  const remotes = node.isWorktree ? [] : refIndex.remoteRefsBySha.get(oid) ?? [];
+  const pairBranch = view.pairSource?.kind === "branch" ? view.pairSource.branchName ?? "" : "";
+  const pairSha = view.pairSource?.sha ?? "";
+  return [
+    oid,
+    node.colourIdx,
+    view.isDark ? 1 : 0,
+    isHead ? 1 : 0,
+    data.detachedHead ? 1 : 0,
+    data.currentBranch,
+    node.isWorktree ? 1 : 0,
+    node.isForkedWorktree ? 1 : 0,
+    node.commit.subject,
+    node.commit.parents.length,
+    node.commit.hasHiddenAncestors ? 1 : 0,
+    node.commit.missingParents?.[0] ?? "",
+    locals.map((b) => b.name).join("\x1f"),
+    remotes.slice(0, 2).map((r) => r.name).join("\x1f"),
+    pairBranch,
+    pairSha
+  ].join("\x1e");
+}
+
+export function renderCanvasNodeInnerHtml(
+  node: PositionedNode,
+  data: CanvasData,
+  refIndex: CanvasRefIndex,
+  view: Pick<CanvasRenderViewState, "isDark" | "pairSource">
+): string {
+  const color = paletteColor(node.colourIdx, view.isDark);
+  const isHead = !node.isWorktree && node.commit.oid === data.headSha;
+  const locals = node.isWorktree ? [] : refIndex.localRefsBySha.get(node.commit.oid) ?? [];
+  const remotes = node.isWorktree ? [] : refIndex.remoteRefsBySha.get(node.commit.oid) ?? [];
+
+  const currentSticky =
+    isHead && !data.detachedHead
+      ? locals.find((b) => b.name === data.currentBranch)
+      : null;
+  const otherLocals = locals.filter((b) => b.name !== currentSticky?.name);
+
+  const topStickyHtml =
+    isHead && data.detachedHead
+      ? `<div class="ic-sticky-stack top">
+           <div class="ic-sticky head-sticky" draggable="false" data-drag-kind="head" data-origin-sha="${escapeHtml(node.commit.oid)}" title="按住拖拽切换 HEAD 位置">
+             <span>HEAD (游离)</span>
+           </div>
+           <div class="ic-stem" style="background:var(--wb-accent);"></div>
+         </div>`
+      : currentSticky
+        ? `<div class="ic-sticky-stack top">
+             <div class="ic-sticky head-sticky ${view.pairSource?.kind === "branch" && view.pairSource.branchName === currentSticky.name ? "ic-pair-source" : ""}" draggable="false" data-drag-kind="branch" data-branch-name="${escapeHtml(currentSticky.name)}" data-origin-sha="${escapeHtml(node.commit.oid)}" data-is-current="true" title="点击或拖拽到其他分支/提交">
+               <span>HEAD → ${escapeHtml(currentSticky.name)}</span>
+             </div>
+             <div class="ic-stem" style="background:var(--wb-accent);"></div>
+           </div>`
+        : "";
+
+  const bottomStickiesHtml =
+    otherLocals.length > 0 || remotes.length > 0
+      ? `<div class="ic-sticky-stack bottom">
+           <div class="ic-stem" style="background:${color};"></div>
+           <div class="ic-sticky-row">
+             ${otherLocals
+               .map(
+                 (b) => `
+               <div class="ic-sticky branch-sticky ${view.pairSource?.kind === "branch" && view.pairSource.branchName === b.name ? "ic-pair-source" : ""}" draggable="false" style="--st-color:${color};"
+                 data-drag-kind="branch" data-branch-name="${escapeHtml(b.name)}"
+                 data-origin-sha="${escapeHtml(node.commit.oid)}" data-is-current="false"
+                 title="点击菜单，或拖拽到目标分支/圆点（Merge / Rebase / 移动指针）">
+                 <span>${escapeHtml(b.name)}</span>
+               </div>`
+               )
+               .join("")}
+             ${remotes
+               .slice(0, 2)
+               .map(
+                 (r) => `
+               <div class="ic-remote-chip" title="远端分支同步位置: ${escapeHtml(r.name)}">
+                 <span>↗ ${escapeHtml(r.name)}</span>
+               </div>`
+               )
+               .join("")}
+           </div>
+         </div>`
+      : "";
+
+  return `
+    ${topStickyHtml}
+    <div class="ic-circle-wrap">
+      ${
+        !node.isWorktree && node.commit.hasHiddenAncestors
+          ? (() => {
+              const expandOid = node.commit.missingParents?.[0] || node.commit.oid;
+              return `<button type="button" class="ic-node-handle expand-ancestors" draggable="false" data-expand-anchor="${escapeHtml(expandOid)}" data-expand-from="${escapeHtml(node.commit.oid)}" title="还有更早的历史提交，点击从 ${escapeHtml(shortSha(expandOid))} 展开">⋯</button>`;
+            })()
+          : ""
+      }
+      <button type="button" class="ic-circle ${node.commit.parents.length > 1 ? "is-merge" : ""}"
+        draggable="false"
+        data-circle-oid="${escapeHtml(node.commit.oid)}"
+        ${!node.isWorktree ? `data-drag-kind="commit" data-origin-sha="${escapeHtml(node.commit.oid)}"` : ""}
+        title="${escapeHtml(node.commit.subject)} (${escapeHtml(shortSha(node.commit.oid))})">
+        <span class="ic-circle-dot"></span>
+      </button>
+      ${
+        !node.isWorktree
+          ? `<button type="button" class="ic-node-handle fork" draggable="false" data-drag-kind="fork" data-origin-sha="${escapeHtml(node.commit.oid)}" title="点击或拖出新建分支">＋</button>
+             <button type="button" class="ic-node-handle pick" draggable="false" data-drag-kind="commit" data-origin-sha="${escapeHtml(node.commit.oid)}" title="将此提交单独摘取到其他分叉分支 (Cherry-pick)">⇢</button>`
+          : ""
+      }
+    </div>
+    <div class="ic-caption">
+      <code class="ic-sha">${node.isWorktree ? (node.isForkedWorktree && data.currentBranch ? `WORKTREE · ${escapeHtml(data.currentBranch)}` : "WORKTREE") : escapeHtml(shortSha(node.commit.oid))}</code>
+      <span class="ic-subj" title="${escapeHtml(node.commit.subject)}">${escapeHtml(node.commit.subject)}</span>
+    </div>
+    ${bottomStickiesHtml}`;
+}
+
+export function renderCanvasShellHtml(
+  data: CanvasData,
+  layout: ReturnType<typeof layoutCanvasGraph>,
+  view: CanvasRenderViewState
+): string {
   const conflictKindLabel =
     data.inProgress.kind === "rebase"
       ? "Rebase 变基冲突"
@@ -61,7 +198,7 @@ export function renderCanvasShellHtml(
       <div class="ic-toolbar">
         <div class="ic-legend">
           <span class="ic-time-axis">时间顺序：旧提交 ──────→ 新提交</span>
-          <span class="ic-tip">拖「便利贴」靠近边缘可自动滚屏 · 按住 Shift 或点「🔗 双选」可跨屏配对操作</span>
+          <span class="ic-tip">拖「便利贴」靠近边缘可自动滚屏 · 按住 Alt 拖拽可随时框选放大 · 按住 Shift 或点「🔗 双选」可跨屏配对</span>
         </div>
         <div class="ic-controls">
           <div class="ic-filter-box">
@@ -89,9 +226,11 @@ export function renderCanvasShellHtml(
               ? `<button type="button" class="wb-btn wb-btn-secondary wb-btn-xs spring-btn" id="ic-reset-window-btn" title="返回默认 HEAD 窗口">回到 HEAD 窗口</button>`
               : ""
           }
+          <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn ${view.overviewMode ? "active-util" : ""}" id="ic-overview-btn" title="切换整棵树鸟瞰总览（点击或拖拽框选可自动放大定位）">${view.overviewMode ? "← 返回细节" : "🗺 鸟瞰总览"}</button>
+          <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn ${view.minimapOpen && !view.overviewMode ? "active-util" : ""}" id="ic-minimap-toggle" ${view.overviewMode ? "hidden" : ""} title="显示或折叠右下角缩略图">${view.minimapOpen ? "收起缩略图" : "缩略图"}</button>
           <div class="ic-zoom-group">
             <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" id="ic-zoom-out" title="缩小">−</button>
-            <span class="ic-zoom-val">${Math.round(view.zoom * 100)}%</span>
+            <button type="button" class="ic-zoom-val" id="ic-zoom-reset" title="点击重置为 100% 缩放">${Math.round(view.zoom * 100)}%</button>
             <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" id="ic-zoom-in" title="放大">＋</button>
           </div>
         </div>
@@ -138,124 +277,37 @@ export function renderCanvasShellHtml(
           : ""
       }
 
-      <div class="ic-viewport" id="ic-viewport">
-        <div class="ic-stage" id="ic-stage" style="width:${layout.width * view.zoom}px;height:${layout.height * view.zoom}px;">
-          <div class="ic-zoom-layer" id="ic-zoom-layer" style="width:${layout.width}px;height:${layout.height}px;transform:scale(${view.zoom});">
-            <svg class="ic-svg" width="${layout.width}" height="${layout.height}" viewBox="0 0 ${layout.width} ${layout.height}">
-              ${layout.edges
-                .map((edge) => {
-                  const stroke = paletteColor(edge.colourIdx, view.isDark);
-                  const d = cubicPath(edge.from.x, edge.from.y, edge.to.x, edge.to.y);
-                  return `<path class="ic-edge ${edge.isDashed ? "dashed" : ""}" d="${d}" stroke="${stroke}" />`;
-                })
-                .join("")}
-              <path id="ic-ghost-tether" class="ic-ghost-tether" d="" hidden />
-            </svg>
+      <div class="ic-canvas-body" id="ic-canvas-body">
+        <div class="ic-viewport" id="ic-viewport">
+          <div class="ic-stage" id="ic-stage" style="width:${layout.width * view.zoom}px;height:${layout.height * view.zoom}px;">
+            <div class="ic-zoom-layer" id="ic-zoom-layer" style="width:${layout.width}px;height:${layout.height}px;transform:scale(${view.zoom});">
+              <svg class="ic-svg" id="ic-svg" width="${layout.width}" height="${layout.height}" viewBox="0 0 ${layout.width} ${layout.height}">
+                <g id="ic-edges-layer"></g>
+                <path id="ic-ghost-tether" class="ic-ghost-tether" d="" hidden />
+              </svg>
 
-            <div class="ic-overlay">
-              ${layout.nodes
-                .map((node) => {
-                  const color = paletteColor(node.colourIdx, view.isDark);
-                  const isHead = !node.isWorktree && node.commit.oid === data.headSha;
-                  const isSelected = !node.isWorktree && node.commit.oid === view.selectedOid;
-                  const locals = node.isWorktree ? [] : localRefsBySha.get(node.commit.oid) ?? [];
-                  const remotes = node.isWorktree ? [] : remoteRefsBySha.get(node.commit.oid) ?? [];
-
-                  const currentSticky =
-                    isHead && !data.detachedHead
-                      ? locals.find((b) => b.name === data.currentBranch)
-                      : null;
-                  const otherLocals = locals.filter((b) => b.name !== currentSticky?.name);
-
-                  const topStickyHtml =
-                    isHead && data.detachedHead
-                      ? `<div class="ic-sticky-stack top">
-                           <div class="ic-sticky head-sticky" draggable="false" data-drag-kind="head" data-origin-sha="${escapeHtml(node.commit.oid)}" title="按住拖拽切换 HEAD 位置">
-                             <span>HEAD (游离)</span>
-                           </div>
-                           <div class="ic-stem" style="background:var(--wb-accent);"></div>
-                         </div>`
-                      : currentSticky
-                        ? `<div class="ic-sticky-stack top">
-                             <div class="ic-sticky head-sticky ${view.pairSource?.kind === "branch" && view.pairSource.branchName === currentSticky.name ? "ic-pair-source" : ""}" draggable="false" data-drag-kind="branch" data-branch-name="${escapeHtml(currentSticky.name)}" data-origin-sha="${escapeHtml(node.commit.oid)}" data-is-current="true" title="点击或拖拽到其他分支/提交">
-                               <span>HEAD → ${escapeHtml(currentSticky.name)}</span>
-                             </div>
-                             <div class="ic-stem" style="background:var(--wb-accent);"></div>
-                           </div>`
-                        : "";
-
-                  const bottomStickiesHtml =
-                    otherLocals.length > 0 || remotes.length > 0
-                      ? `<div class="ic-sticky-stack bottom">
-                           <div class="ic-stem" style="background:${color};"></div>
-                           <div class="ic-sticky-row">
-                             ${otherLocals
-                               .map(
-                                 (b) => `
-                               <div class="ic-sticky branch-sticky ${view.pairSource?.kind === "branch" && view.pairSource.branchName === b.name ? "ic-pair-source" : ""}" draggable="false" style="--st-color:${color};"
-                                 data-drag-kind="branch" data-branch-name="${escapeHtml(b.name)}"
-                                 data-origin-sha="${escapeHtml(node.commit.oid)}" data-is-current="false"
-                                 title="点击菜单，或拖拽到目标分支/圆点（Merge / Rebase / 移动指针）">
-                                 <span>${escapeHtml(b.name)}</span>
-                               </div>`
-                               )
-                               .join("")}
-                             ${remotes
-                               .slice(0, 2)
-                               .map(
-                                 (r) => `
-                               <div class="ic-remote-chip" title="远端分支同步位置: ${escapeHtml(r.name)}">
-                                 <span>↗ ${escapeHtml(r.name)}</span>
-                               </div>`
-                               )
-                               .join("")}
-                           </div>
-                         </div>`
-                      : "";
-
-                  const isPairCommitSource =
-                    !node.isWorktree &&
-                    view.pairSource?.kind === "commit" &&
-                    view.pairSource.sha === node.commit.oid;
-
-                  return `
-                    <div class="ic-node-anchor ${node.isWorktree ? "worktree" : ""} ${isHead ? "is-head" : ""} ${isSelected ? "is-selected" : ""} ${isPairCommitSource ? "ic-pair-source" : ""}"
-                      data-node-oid="${escapeHtml(node.commit.oid)}"
-                      style="left:${node.x}px;top:${node.y}px;--node-color:${color};">
-                      ${topStickyHtml}
-                      <div class="ic-circle-wrap">
-                        ${
-                          !node.isWorktree && node.commit.hasHiddenAncestors
-                            ? (() => {
-                                const expandOid = node.commit.missingParents?.[0] || node.commit.oid;
-                                return `<button type="button" class="ic-node-handle expand-ancestors" draggable="false" data-expand-anchor="${escapeHtml(expandOid)}" data-expand-from="${escapeHtml(node.commit.oid)}" title="还有更早的历史提交，点击从 ${escapeHtml(shortSha(expandOid))} 展开">⋯</button>`;
-                              })()
-                            : ""
-                        }
-                        <button type="button" class="ic-circle ${node.commit.parents.length > 1 ? "is-merge" : ""}"
-                          draggable="false"
-                          data-circle-oid="${escapeHtml(node.commit.oid)}"
-                          ${!node.isWorktree ? `data-drag-kind="commit" data-origin-sha="${escapeHtml(node.commit.oid)}"` : ""}
-                          title="${escapeHtml(node.commit.subject)} (${escapeHtml(shortSha(node.commit.oid))})">
-                          <span class="ic-circle-dot"></span>
-                        </button>
-                        ${
-                          !node.isWorktree
-                            ? `<button type="button" class="ic-node-handle fork" draggable="false" data-drag-kind="fork" data-origin-sha="${escapeHtml(node.commit.oid)}" title="点击或拖出新建分支">＋</button>
-                               <button type="button" class="ic-node-handle pick" draggable="false" data-drag-kind="commit" data-origin-sha="${escapeHtml(node.commit.oid)}" title="将此提交单独摘取到其他分叉分支 (Cherry-pick)">⇢</button>`
-                            : ""
-                        }
-                      </div>
-                      <div class="ic-caption">
-                        <code class="ic-sha">${node.isWorktree ? (node.isForkedWorktree && data.currentBranch ? `WORKTREE · ${escapeHtml(data.currentBranch)}` : "WORKTREE") : escapeHtml(shortSha(node.commit.oid))}</code>
-                        <span class="ic-subj" title="${escapeHtml(node.commit.subject)}">${escapeHtml(node.commit.subject)}</span>
-                      </div>
-                      ${bottomStickiesHtml}
-                    </div>`;
-                })
-                .join("")}
+              <div class="ic-overlay" id="ic-overlay"></div>
             </div>
           </div>
+        </div>
+
+        <div class="ic-box-zoom-rect" id="ic-box-zoom-rect" hidden></div>
+
+        <div class="ic-overview-layer" id="ic-overview-layer" ${view.overviewMode ? "" : "hidden"}>
+          <canvas class="ic-overview-canvas" id="ic-overview-canvas"></canvas>
+          <div class="ic-overview-banner">
+            <span>鸟瞰总览 · 点击任意位置放大到 100% · 拖拽（或按住 Alt 拖拽）框选放大 · Esc 退出</span>
+            <button type="button" class="wb-btn wb-btn-secondary wb-btn-xs spring-btn" id="ic-overview-exit">返回细节</button>
+          </div>
+        </div>
+
+        <div class="ic-minimap-wrap" id="ic-minimap-wrap" ${view.overviewMode ? "hidden" : ""}>
+          <div class="ic-minimap-card" id="ic-minimap-card" ${view.minimapOpen ? "" : "hidden"}>
+            <canvas class="ic-minimap-canvas" id="ic-minimap-canvas"></canvas>
+            <button type="button" class="ic-minimap-close" id="ic-minimap-collapse" title="折叠缩略图">✕</button>
+            <span class="ic-minimap-hint">拖蓝框漫游 · Alt+拖框选放大</span>
+          </div>
+          <button type="button" class="wb-btn wb-btn-secondary wb-btn-xs spring-btn ic-minimap-pill" id="ic-minimap-expand" ${view.minimapOpen ? "hidden" : ""} title="展开画布缩略图">🗺 缩略图</button>
         </div>
       </div>
     </div>`;

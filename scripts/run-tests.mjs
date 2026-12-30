@@ -185,6 +185,7 @@ try {
       "test/v12-features.test.mjs",
       "test/concurrency-merge.test.mjs",
       "test/canvas-window.test.mjs",
+      "test/canvas-viewport.test.mjs",
       "test/history-pagination.test.mjs"
     ],
     {

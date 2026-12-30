@@ -89,6 +89,8 @@ describe("Core & UI host decoupling", () => {
     "src/ui/worktree-modal.ts",
     "src/ui/commit-search-modal.ts",
     "src/ui/canvas.ts",
+    "src/ui/canvas-viewport.ts",
+    "src/ui/canvas-overview.ts",
     "src/ui/canvas-preview.ts",
     "src/ui/canvas-render.ts",
     "src/ui/canvas-layout.ts",
