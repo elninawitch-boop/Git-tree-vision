@@ -37,6 +37,8 @@ export interface GitGraphLayoutState {
   lanes: readonly GitGraphLaneState[];
   nextColour: number;
   rowOffset: number;
+  stableSegmentCount?: number;
+  resumeLanes?: readonly GitGraphLaneState[];
 }
 
 export interface GitGraphLayout {
@@ -76,7 +78,7 @@ export function layoutGitGraph(
   options: GitGraphLayoutOptions = {}
 ): GitGraphLayout {
   const rowOffset = options.previous?.rowOffset ?? 0;
-  const active: MutableLane[] = (options.previous?.lanes ?? []).map((lane) => ({ ...lane }));
+  const active: MutableLane[] = (options.previous?.resumeLanes ?? options.previous?.lanes ?? []).map((lane) => ({ ...lane }));
   let nextColour = options.previous?.nextColour ?? 0;
   const nodes: GitGraphNode[] = [];
   const segments: GitGraphSegment[] = [];
@@ -170,6 +172,8 @@ export function layoutGitGraph(
     }
   }
 
+  const stableSegmentCount = segments.length;
+  const resumeLanes = active.map((lane) => ({ ...lane }));
   const endRow = rowOffset + commits.length;
   for (const lane of active) {
     if (lane.fromRow < endRow) {
@@ -189,8 +193,39 @@ export function layoutGitGraph(
     state: {
       lanes: active.map((lane) => ({ ...lane })),
       nextColour,
-      rowOffset: endRow
+      rowOffset: endRow,
+      stableSegmentCount,
+      resumeLanes
     },
     laneCount: Math.max(1, maxLane + 1)
+  };
+}
+
+/**
+ * Incrementally extends an existing layout with newly appended child-before-parent
+ * commits in O(newCommits.length) time while producing identical nodes and segments
+ * to calling `layoutGitGraph` over the full commit list.
+ */
+export function appendGitGraphLayout(
+  previous: GitGraphLayout,
+  newCommits: readonly GitGraphCommit[]
+): GitGraphLayout {
+  if (newCommits.length === 0) return previous;
+  if (previous.nodes.length === 0) return layoutGitGraph(newCommits);
+  const delta = layoutGitGraph(newCommits, { previous: previous.state });
+  const prevStableCount = previous.state.stableSegmentCount ?? previous.segments.length;
+  const prevStableSegments =
+    prevStableCount === previous.segments.length
+      ? previous.segments
+      : previous.segments.slice(0, prevStableCount);
+  const deltaStableCount = delta.state.stableSegmentCount ?? delta.segments.length;
+  return {
+    nodes: [...previous.nodes, ...delta.nodes],
+    segments: [...prevStableSegments, ...delta.segments],
+    state: {
+      ...delta.state,
+      stableSegmentCount: prevStableSegments.length + deltaStableCount
+    },
+    laneCount: Math.max(previous.laneCount, delta.laneCount)
   };
 }

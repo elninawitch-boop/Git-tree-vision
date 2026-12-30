@@ -159,6 +159,20 @@ try {
     logLevel: "warning"
   });
 
+  await esbuild.build({
+    absWorkingDir: rootDir,
+    entryPoints: [path.join(wggRoot, "web", "src", "layout.ts")],
+    bundle: true,
+    platform: "node",
+    target: "node22",
+    format: "esm",
+    outfile: path.join(tmpDir, "wgg-layout.mjs"),
+    alias: {
+      "@web-git-graph/protocol": path.join(wggRoot, "protocol", "src")
+    },
+    logLevel: "warning"
+  });
+
   const result = spawnSync(
     process.execPath,
     [
@@ -170,7 +184,8 @@ try {
       "test/repo-watcher.test.mjs",
       "test/v12-features.test.mjs",
       "test/concurrency-merge.test.mjs",
-      "test/canvas-window.test.mjs"
+      "test/canvas-window.test.mjs",
+      "test/history-pagination.test.mjs"
     ],
     {
       cwd: rootDir,

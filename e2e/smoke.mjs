@@ -109,7 +109,7 @@ async function main() {
     );
     const hashAfterLoad = await browser.evaluate("window.location.hash");
     assert.equal(hashAfterLoad, "", "Expected #token= hash to be stripped on connect");
-    console.log("PASS 1/9: page load, branch pills rendered, token stripped");
+    console.log("PASS 1/10: page load, branch pills rendered, token stripped");
 
     // 2. Click branch pill to checkout feat/demo.
     await browser.click('.wb-branch-pill[data-checkout-branch="feat/demo"]');
@@ -117,7 +117,7 @@ async function main() {
       '(() => { const a = document.querySelector("#branch-pills-strip .wb-branch-pill.active"); return a && a.textContent.includes("feat/demo"); })()',
       8_000
     );
-    console.log("PASS 2/9: branch pill checkout to feat/demo");
+    console.log("PASS 2/10: branch pill checkout to feat/demo");
 
     // 3. Switch to interactive canvas, wait for checkout SSE settle, drag main onto feat/demo, verify preview modal & SVG.
     await browser.click('[data-local-view="canvas"]');
@@ -158,7 +158,7 @@ async function main() {
       '(() => { const btn = document.querySelector("#modal-box [data-close-modal], #modal-box .wb-modal-close"); if (btn) btn.click(); else { const b = document.getElementById("modal-backdrop"); if (b) b.click(); } })()'
     );
     await browser.waitFor('document.getElementById("modal-backdrop").hidden === true', 5_000);
-    console.log("PASS 3/9: canvas drag-and-drop preview modal with animated SVG");
+    console.log("PASS 3/10: canvas drag-and-drop preview modal with animated SVG");
 
     // 4. Open Commit modal, confirm notes.txt & README.md appear, preview 2-hunk README.md Diff, and stage both hunks consecutively.
     await browser.click("#btn-git-commit");
@@ -191,7 +191,7 @@ async function main() {
       'document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))'
     );
     await browser.waitFor('document.getElementById("modal-backdrop").hidden === true', 5_000);
-    console.log("PASS 4/9: commit modal lists notes.txt, previews 2-hunk README.md diff, stages both hunks consecutively, and closes on Esc");
+    console.log("PASS 4/10: commit modal lists notes.txt, previews 2-hunk README.md diff, stages both hunks consecutively, and closes on Esc");
 
     // 5. Toggle dark/light theme twice.
     const themeBefore = await browser.evaluate("document.documentElement.dataset.theme");
@@ -205,7 +205,7 @@ async function main() {
       `document.documentElement.dataset.theme === ${JSON.stringify(themeBefore)}`,
       4_000
     );
-    console.log(`PASS 5/9: theme toggle round-trip (${themeBefore})`);
+    console.log(`PASS 5/10: theme toggle round-trip (${themeBefore})`);
 
     // 6. SSE live auto-refresh on external git commit without manual refresh click.
     git(repoDir, ["commit", "--allow-empty", "-m", "e2e-external-commit"]);
@@ -213,7 +213,7 @@ async function main() {
       '(document.getElementById("local-canvas-host")?.textContent || document.body.textContent || "").includes("e2e-external-commit")',
       8_000
     );
-    console.log("PASS 6/9: SSE auto-refresh showed external commit");
+    console.log("PASS 6/10: SSE auto-refresh showed external commit");
 
     // 7. Open Worktree modal and confirm main worktree is listed.
     await browser.click("#btn-worktrees");
@@ -223,7 +223,7 @@ async function main() {
     );
     await browser.evaluate('(() => { const btn = document.querySelector("#wt-close"); if (btn) btn.click(); })()');
     await browser.waitFor('document.getElementById("modal-backdrop").hidden === true', 5_000);
-    console.log("PASS 7/9: worktree modal lists main worktree");
+    console.log("PASS 7/10: worktree modal lists main worktree");
 
     // 8. Open Commit Search modal and search for "demo".
     await browser.click("#btn-commit-search");
@@ -240,7 +240,7 @@ async function main() {
     );
     await browser.evaluate('(() => { const btn = document.querySelector("#cs-close"); if (btn) btn.click(); })()');
     await browser.waitFor('document.getElementById("modal-backdrop").hidden === true', 5_000);
-    console.log("PASS 8/9: commit search modal matched feat: add demo feature");
+    console.log("PASS 8/10: commit search modal matched feat: add demo feature");
 
     // 9. Canvas live quick filter highlights matching nodes and dims non-matching ones.
     await browser.waitFor('Boolean(document.querySelector("#ic-filter-input"))', 8_000);
@@ -258,7 +258,105 @@ async function main() {
       inp.value = "";
       inp.dispatchEvent(new Event("input", { bubbles: true }));
     })()`);
-    console.log("PASS 9/9: canvas quick filter highlighted match and dimmed others");
+    console.log("PASS 9/10: canvas quick filter highlighted match and dimmed others");
+
+    // 10. Large-repo table view cursor pagination (1,050 commits, 5+ pages, 0 duplicate OIDs, refs intact).
+    const repoLargeDir = path.join(tmpDir, "repo-large");
+    fs.mkdirSync(repoLargeDir, { recursive: true });
+    git(repoLargeDir, ["init", "-b", "main"]);
+    git(repoLargeDir, ["config", "user.name", "E2E Bench"]);
+    git(repoLargeDir, ["config", "user.email", "bench@example.com"]);
+    {
+      const fiLines = [];
+      let mark = 0;
+      let mainMark = 0;
+      let featMark = 0;
+      let ts = 1700000000;
+      const emit = (ref, msg, from, merge) => {
+        mark += 1;
+        ts += 60;
+        const payload = `c-${mark}\n`;
+        fiLines.push(`commit ${ref}`);
+        fiLines.push(`mark :${mark}`);
+        fiLines.push(`committer E2E Bench <bench@example.com> ${ts} +0000`);
+        fiLines.push(`data ${Buffer.byteLength(msg, "utf8")}\n${msg}`);
+        if (from) fiLines.push(`from :${from}`);
+        if (merge) fiLines.push(`merge :${merge}`);
+        fiLines.push(`M 100644 inline f-${mark % 5}.txt`);
+        fiLines.push(`data ${Buffer.byteLength(payload, "utf8")}\n${payload}`);
+        return mark;
+      };
+      for (let i = 1; i <= 1040; i += 1) {
+        mainMark = emit("refs/heads/main", `large main commit #${i}`, mainMark);
+        if (i === 500) {
+          for (let j = 1; j <= 10; j += 1) {
+            featMark = emit("refs/heads/feat/paginated", `feat paginated #${j}`, j === 1 ? mainMark : featMark);
+          }
+        }
+      }
+      execFileSync("git", ["-C", repoLargeDir, "fast-import", "--quiet"], {
+        input: fiLines.join("\n") + "\n",
+        encoding: "utf8",
+        windowsHide: true
+      });
+      git(repoLargeDir, ["checkout", "-f", "main"]);
+      git(repoLargeDir, ["tag", "-a", "v1.0-large", "-m", "Large tag", "main~5"]);
+    }
+
+    await browser.evaluate(`(() => {
+      const inp = document.getElementById("local-path-input");
+      inp.value = ${JSON.stringify(repoLargeDir)};
+      document.getElementById("btn-go-local")?.click();
+    })()`);
+    await browser.waitFor(
+      `Boolean(document.querySelector('.wb-branch-pill[data-checkout-branch="feat/paginated"]'))`,
+      10_000
+    );
+    await browser.click('[data-local-view="graph"]');
+    await browser.waitFor(
+      '(() => { const g = document.getElementById("local-git-graph"); return g && g.data && g.data.repositoryName === "repo-large" && g.data.commits.length === 200 && g.data.hasMore === true; })()',
+      15_000
+    );
+
+    let pagesLoaded = 1;
+    for (let step = 0; step < 6; step += 1) {
+      const state = await browser.evaluate(
+        '(() => { const g = document.getElementById("local-git-graph"); return { count: g.data.commits.length, hasMore: g.data.hasMore }; })()'
+      );
+      if (!state.hasMore) break;
+      await browser.evaluate(`(() => {
+        const g = document.getElementById("local-git-graph");
+        const sc = g.shadowRoot.querySelector(".scroller");
+        if (sc) { sc.scrollTop = sc.scrollHeight; sc.dispatchEvent(new Event("scroll")); }
+      })()`);
+      await browser.waitFor(
+        `(() => { const g = document.getElementById("local-git-graph"); return g && g.data && g.data.commits.length > ${state.count}; })()`,
+        10_000
+      );
+      pagesLoaded += 1;
+    }
+
+    const finalStats = await browser.evaluate(`(() => {
+      const g = document.getElementById("local-git-graph");
+      const oids = g.data.commits.map((c) => c.oid);
+      const refNames = (g.data.refs || []).map((r) => r.name);
+      return {
+        total: oids.length,
+        unique: new Set(oids).size,
+        hasMore: g.data.hasMore,
+        hasMain: refNames.includes("refs/heads/main"),
+        hasFeat: refNames.includes("refs/heads/feat/paginated"),
+        hasTag: refNames.includes("refs/tags/v1.0-large")
+      };
+    })()`);
+    assert.ok(pagesLoaded >= 5, `expected >= 5 pages loaded, got ${pagesLoaded}`);
+    assert.equal(finalStats.total, 1050);
+    assert.equal(finalStats.unique, 1050);
+    assert.equal(finalStats.hasMore, false);
+    assert.equal(finalStats.hasMain, true);
+    assert.equal(finalStats.hasFeat, true);
+    assert.equal(finalStats.hasTag, true);
+    console.log(`PASS 10/10: table view scrolled ${pagesLoaded} pages (1050 commits, 0 duplicate OIDs, refs intact)`);
 
     console.log(`E2E SMOKE PASSED in ${((Date.now() - startedAt) / 1000).toFixed(2)}s`);
   } finally {

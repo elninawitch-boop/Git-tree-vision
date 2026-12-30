@@ -37759,16 +37759,28 @@ function isWithin(path12, root) {
   const value = relative(root, path12);
   return value === "" || !value.startsWith(`..${sep}`) && value !== ".." && !isAbsolute(value);
 }
-function encodeCursor(snapshotId, offset) {
-  return Buffer.from(JSON.stringify({ v: 1, snapshotId, offset }), "utf8").toString("base64url");
+var MAX_STATELESS_FRONTIER = 64;
+function encodeCursor(payload) {
+  return Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
 }
 function decodeCursor(cursor2) {
   try {
     const value = JSON.parse(Buffer.from(cursor2, "base64url").toString("utf8"));
-    if (value.v !== 1 || typeof value.snapshotId !== "string" || !Number.isInteger(value.offset) || value.offset < 0) {
+    if (value.v !== 2 || typeof value.r !== "string" || !value.r || typeof value.a !== "string" || value.a !== "" && !isFullOid(value.a)) {
       throw new Error("Invalid cursor");
     }
-    return { snapshotId: value.snapshotId, offset: value.offset };
+    const hasValidFrontier = Array.isArray(value.f) && value.f.length > 0 && value.f.length <= MAX_STATELESS_FRONTIER && value.f.every((item) => typeof item === "string" && isFullOid(item));
+    const hasValidSid = typeof value.sid === "string" && value.sid.length > 0;
+    if (!hasValidFrontier && !hasValidSid) {
+      throw new Error("Invalid cursor");
+    }
+    return {
+      v: 2,
+      r: value.r,
+      a: value.a,
+      ...hasValidFrontier ? { f: value.f } : {},
+      ...hasValidSid ? { sid: value.sid } : {}
+    };
   } catch {
     throw new GitGraphProtocolError("bad_request", "Invalid pagination cursor.");
   }
@@ -37877,22 +37889,29 @@ var LocalGitBackend = class {
     const limit = Math.min(this.#maxPageSize, Math.max(1, request.limit ?? this.#maxPageSize));
     const refs = await this.#getRefs(repository, signal);
     const stashes = repository.bare ? { refs: [], auxiliaryOids: /* @__PURE__ */ new Set() } : await this.#getStashes(repository, signal);
-    let snapshot;
-    let offset = 0;
+    let frontier;
     if (request.cursor) {
       const decoded = decodeCursor(request.cursor);
-      const found = await this.#snapshots.get(decoded.snapshotId);
-      if (!found || found.repositoryId !== repositoryId) {
+      if (decoded.r !== repositoryId) {
         throw new GitGraphProtocolError(
-          "snapshot_expired",
-          "The history snapshot expired. Refresh the graph to continue.",
-          { retryable: true }
+          "bad_request",
+          "Pagination cursor does not match repository."
         );
       }
-      snapshot = found;
-      offset = decoded.offset;
+      if (decoded.f) {
+        frontier = decoded.f;
+      } else {
+        const found = await this.#snapshots.get(decoded.sid);
+        if (!found || found.repositoryId !== repositoryId) {
+          throw new GitGraphProtocolError(
+            "snapshot_expired",
+            "The history snapshot expired. Refresh the graph to continue.",
+            { retryable: true }
+          );
+        }
+        frontier = [...found.tips];
+      }
     } else {
-      let tips;
       const requested = request.refs?.length ? request.refs : request.ref ? [request.ref] : [];
       if (requested.length) {
         const targets = /* @__PURE__ */ new Set();
@@ -37903,40 +37922,53 @@ var LocalGitBackend = class {
           if (!matching) {
             throw new GitGraphProtocolError("revision_not_found", `Unknown ref: ${name}`);
           }
-          targets.add(matching.target);
+          if (isFullOid(matching.target)) targets.add(matching.target);
         }
-        tips = [...targets];
+        frontier = [...targets];
       } else {
-        tips = [
-          .../* @__PURE__ */ new Set([...refs.map((ref) => ref.target), ...stashes.refs.map((stash) => stash.target)])
+        frontier = [
+          ...new Set(
+            [...refs.map((ref) => ref.target), ...stashes.refs.map((stash) => stash.target)].filter(
+              (oid2) => isFullOid(oid2)
+            )
+          )
         ];
       }
-      snapshot = {
-        id: randomBytes(18).toString("base64url"),
-        repositoryId,
-        tips,
-        offset: 0,
-        createdAt: Date.now()
-      };
-      await this.#snapshots.set(snapshot);
     }
-    const lines = snapshot.tips.length === 0 ? [] : (await this.#run(
+    const lines = frontier.length === 0 ? [] : (await this.#run(
       repository.path,
       [
+        "--no-optional-locks",
         "rev-list",
         "--date-order",
         "--parents",
         `--max-count=${limit + 1}`,
-        `--skip=${offset}`,
-        ...snapshot.tips
+        ...frontier,
+        "--"
       ],
       { signal }
     )).stdout.trim().split("\n").filter(Boolean);
-    const hasMore = lines.length > limit;
     const selected = lines.slice(0, limit);
     const oids = selected.map((line) => line.split(" ", 1)[0]).filter(Boolean);
-    const rawCommits = await this.#readCommits(repository.path, oids, signal);
     const stashByOid = new Map(stashes.refs.map((stash) => [stash.target, stash.name]));
+    const nextFrontierSet = new Set(frontier);
+    const emittedOids = /* @__PURE__ */ new Set();
+    for (const line of selected) {
+      const parts = line.split(" ").filter(Boolean);
+      const oid2 = parts[0];
+      if (!oid2) continue;
+      emittedOids.add(oid2);
+      nextFrontierSet.delete(oid2);
+      const effectiveParents = stashByOid.has(oid2) ? parts.slice(1, 2) : parts.slice(1);
+      for (const parent of effectiveParents) {
+        if (!emittedOids.has(parent) && !stashes.auxiliaryOids.has(parent) && isFullOid(parent)) {
+          nextFrontierSet.add(parent);
+        }
+      }
+    }
+    const nextFrontier = [...nextFrontierSet];
+    const hasMore = lines.length > limit && nextFrontier.length > 0;
+    const rawCommits = await this.#readCommits(repository.path, oids, signal);
     let commits = rawCommits.filter((commit) => !stashes.auxiliaryOids.has(commit.oid)).map((commit) => ({
       oid: commit.oid,
       // A stash grafts onto its base commit only; the remaining parents are
@@ -37965,12 +37997,28 @@ var LocalGitBackend = class {
         ];
       }
     }
-    const nextOffset = offset + selected.length;
+    let nextCursor;
+    if (hasMore) {
+      const anchorOid = oids[oids.length - 1] ?? "";
+      if (nextFrontier.length <= MAX_STATELESS_FRONTIER) {
+        nextCursor = encodeCursor({ v: 2, r: repositoryId, a: anchorOid, f: nextFrontier });
+      } else {
+        const snapshot = {
+          id: randomBytes(18).toString("base64url"),
+          repositoryId,
+          tips: nextFrontier,
+          offset: 0,
+          createdAt: Date.now()
+        };
+        await this.#snapshots.set(snapshot);
+        nextCursor = encodeCursor({ v: 2, r: repositoryId, a: anchorOid, sid: snapshot.id });
+      }
+    }
     return {
       commits,
       refs: [...refs, ...stashes.refs],
       ...repository.head ? { head: repository.head } : {},
-      ...hasMore ? { cursor: encodeCursor(snapshot.id, nextOffset) } : {},
+      ...nextCursor ? { cursor: nextCursor } : {},
       hasMore,
       repositoryId,
       repositoryName: repository.name
@@ -38178,7 +38226,7 @@ var LocalGitBackend = class {
   async #getRefs(repository, signal) {
     const result = await this.#run(
       repository.path,
-      ["for-each-ref", "--format=%(refname)%09%(objectname)%09%(*objectname)%09%(objecttype)", "refs/heads", "refs/remotes", "refs/tags"],
+      ["--no-optional-locks", "for-each-ref", "--format=%(refname)%09%(objectname)%09%(*objectname)%09%(objecttype)", "refs/heads", "refs/remotes", "refs/tags"],
       { signal }
     );
     const refs = [];
@@ -38205,7 +38253,7 @@ var LocalGitBackend = class {
   async #getStashes(repository, signal) {
     const result = await this.#run(
       repository.path,
-      ["stash", "list", "--format=%H%x09%P%x09%gd%x09%gs"],
+      ["--no-optional-locks", "stash", "list", "--format=%H%x09%P%x09%gd%x09%gs"],
       { signal, allowFailure: true }
     );
     const refs = [];
@@ -38225,7 +38273,7 @@ var LocalGitBackend = class {
     return { refs, auxiliaryOids };
   }
   async #getWorkingTreeChanges(repository, signal) {
-    const result = await this.#run(repository.path, ["status", "--porcelain=v2", "-z", "--untracked-files=all"], {
+    const result = await this.#run(repository.path, ["--no-optional-locks", "status", "--porcelain=v2", "-z", "--untracked-files=all"], {
       signal
     });
     const records = result.stdout.split("\0");

@@ -1,4 +1,11 @@
-import { layoutGitGraph, type GitGraphLayout } from "./layout";
+import {
+  appendGitGraphLayout,
+  layoutGitGraph,
+  type GitGraphLayout,
+  type GitGraphSegment
+} from "./layout";
+
+const SEGMENT_BUCKET_SIZE = 64;
 import type { WebGitGraphElementEventMap } from "./events";
 import type {
   GitGraphChange,
@@ -539,7 +546,10 @@ export class WebGitGraphElement extends HTMLElementBase {
 
   #provider?: GitGraphProvider;
   #page: GitGraphPage = { commits: [], refs: [], hasMore: false };
+  #commitOids = new Set<string>();
   #layout: GitGraphLayout = layoutGitGraph([]);
+  #segmentBuckets = new Map<number, GitGraphSegment[]>();
+  #indexedStableSegmentCount = 0;
   #search = "";
   #matches: readonly number[] = [];
   #matchCursor = -1;
@@ -740,6 +750,7 @@ export class WebGitGraphElement extends HTMLElementBase {
       commits: [...page.commits],
       refs: [...page.refs]
     };
+    this.#commitOids = new Set(this.#page.commits.map((commit) => commit.oid));
     this.#selectedOid = undefined;
     this.#compareOid = undefined;
     this.#details = undefined;
@@ -753,14 +764,40 @@ export class WebGitGraphElement extends HTMLElementBase {
 
   appendPage(page: GitGraphPage): void {
     const scrollTop = this.#root.querySelector<HTMLElement>(".scroller")?.scrollTop ?? 0;
-    const seen = new Set(this.#page.commits.map((commit) => commit.oid));
+    const newCommits: GitGraphCommit[] = [];
+    for (const commit of page.commits) {
+      if (this.#commitOids.has(commit.oid)) continue;
+      this.#commitOids.add(commit.oid);
+      newCommits.push(commit);
+    }
+    const prevCommitCount = this.#page.commits.length;
     this.#page = {
       ...this.#page,
       ...page,
-      commits: [...this.#page.commits, ...page.commits.filter((commit) => !seen.has(commit.oid))],
+      commits: newCommits.length > 0 ? [...this.#page.commits, ...newCommits] : this.#page.commits,
       refs: this.#mergeRefs(this.#page.refs, page.refs)
     };
-    this.#recompute();
+    if (newCommits.length > 0) {
+      this.#layout = appendGitGraphLayout(this.#layout, newCommits);
+      this.#appendSegmentBuckets();
+      const needle = this.#search.trim().toLocaleLowerCase();
+      if (needle) {
+        const addedMatches: number[] = [];
+        for (let i = 0; i < newCommits.length; i += 1) {
+          const commit = newCommits[i]!;
+          const author = `${commit.author?.name ?? ""} ${commit.author?.email ?? ""}`;
+          if (`${commit.oid} ${commit.message} ${author}`.toLocaleLowerCase().includes(needle)) {
+            addedMatches.push(prevCommitCount + i);
+          }
+        }
+        if (addedMatches.length > 0) {
+          this.#matches = [...this.#matches, ...addedMatches];
+        }
+      }
+    }
+    this.#updateToolbar();
+    void this.#resolveAvatars();
+    this.#renderWindow();
     queueMicrotask(() => {
       const scroller = this.#root.querySelector<HTMLElement>(".scroller");
       if (!scroller) return;
@@ -840,8 +877,43 @@ export class WebGitGraphElement extends HTMLElementBase {
     return [...refs.values()];
   }
 
+  #indexSegmentsRange(fromIdx: number, toIdx: number): void {
+    for (let i = fromIdx; i < toIdx; i += 1) {
+      const segment = this.#layout.segments[i];
+      if (!segment) continue;
+      const startBucket = Math.floor(segment.from.row / SEGMENT_BUCKET_SIZE);
+      const endBucket = Math.floor(segment.to.row / SEGMENT_BUCKET_SIZE);
+      for (let b = startBucket; b <= endBucket; b += 1) {
+        let bucket = this.#segmentBuckets.get(b);
+        if (!bucket) {
+          bucket = [];
+          this.#segmentBuckets.set(b, bucket);
+        }
+        bucket.push(segment);
+      }
+    }
+  }
+
+  #rebuildSegmentBuckets(): void {
+    this.#segmentBuckets.clear();
+    const stableCount = this.#layout.state.stableSegmentCount ?? this.#layout.segments.length;
+    this.#indexSegmentsRange(0, stableCount);
+    this.#indexedStableSegmentCount = stableCount;
+  }
+
+  #appendSegmentBuckets(): void {
+    const stableCount = this.#layout.state.stableSegmentCount ?? this.#layout.segments.length;
+    if (stableCount < this.#indexedStableSegmentCount) {
+      this.#rebuildSegmentBuckets();
+      return;
+    }
+    this.#indexSegmentsRange(this.#indexedStableSegmentCount, stableCount);
+    this.#indexedStableSegmentCount = stableCount;
+  }
+
   #recompute(): void {
     this.#layout = layoutGitGraph(this.#page.commits);
+    this.#rebuildSegmentBuckets();
     this.#updateMatches(false);
     this.#renderShell();
     this.#applyColumns();
@@ -1393,14 +1465,14 @@ export class WebGitGraphElement extends HTMLElementBase {
       existing.push(ref);
       refsByTarget.set(ref.target, existing);
     }
-    const nodesByOid = new Map(this.#layout.nodes.map((node) => [node.oid, node]));
     const matchSet = new Set(this.#matches);
     const currentMatch = this.#matchCursor >= 0 ? this.#matches[this.#matchCursor] : -1;
     const showAvatars = this.avatars;
     const dateFormat = this.dateFormat;
     for (let index = start; index < end; index += 1) {
       const commit = this.#page.commits[index]!;
-      const node = nodesByOid.get(commit.oid);
+      const indexedNode = this.#layout.nodes[index];
+      const node = indexedNode?.oid === commit.oid ? indexedNode : undefined;
       const row = document.createElement("div");
       row.className = "row";
       row.classList.toggle("merge", commit.parents.length > 1);
@@ -1539,7 +1611,19 @@ export class WebGitGraphElement extends HTMLElementBase {
       this.#rowTop(row, selectedIndex) -
       this.#rowTop(start, selectedIndex) +
       this.#rowHeight * 0.5;
-    for (const segment of this.#layout.segments) {
+    const candidates = new Set<GitGraphSegment>();
+    const startBucket = Math.floor(start / SEGMENT_BUCKET_SIZE);
+    const endBucket = Math.floor(end / SEGMENT_BUCKET_SIZE);
+    for (let b = startBucket; b <= endBucket; b += 1) {
+      const bucket = this.#segmentBuckets.get(b);
+      if (!bucket) continue;
+      for (const segment of bucket) candidates.add(segment);
+    }
+    for (let i = this.#indexedStableSegmentCount; i < this.#layout.segments.length; i += 1) {
+      const segment = this.#layout.segments[i];
+      if (segment) candidates.add(segment);
+    }
+    for (const segment of candidates) {
       if (segment.to.row < start || segment.from.row >= end) continue;
       const fromRow = Math.max(start, segment.from.row);
       const toRow = Math.min(end, segment.to.row);
@@ -1556,8 +1640,8 @@ export class WebGitGraphElement extends HTMLElementBase {
         })
       );
     }
-    for (const node of this.#layout.nodes) {
-      if (node.row < start || node.row >= end) continue;
+    for (let i = start; i < end && i < this.#layout.nodes.length; i += 1) {
+      const node = this.#layout.nodes[i]!;
       const colour = node.kind === "working-tree" ? "var(--wgg-faint)" : PALETTE[node.colour % PALETTE.length]!;
       svg.append(
         svgElement("circle", {
@@ -1965,7 +2049,7 @@ export class WebGitGraphElement extends HTMLElementBase {
   }
 
   async #load(append: boolean, preserveView = false): Promise<void> {
-    if (!this.#provider || (append && !this.#page.hasMore)) return;
+    if (!this.#provider || (append && (!this.#page.hasMore || this.#loadingMore))) return;
     this.#abort?.abort();
     const abort = new AbortController();
     this.#abort = abort;
