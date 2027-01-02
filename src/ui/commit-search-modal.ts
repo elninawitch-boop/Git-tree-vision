@@ -12,6 +12,7 @@ export interface CommitSearchModalContext {
   openLocalRichDiffModal: (headOid: string, baseOid?: string) => Promise<void>;
   openNewBranchModal: (startPoint?: string) => void;
   runLocalGitAction: (action: "checkout", opts: { target?: string }) => Promise<void>;
+  onLocateInCanvas?: (oid: string, subject?: string) => Promise<void> | void;
 }
 
 function formatShortDate(iso: string): string {
@@ -151,6 +152,7 @@ export function openCommitSearchModal(
                 </div>
               </div>
               <div class="wb-cs-actions">
+                ${ctx.onLocateInCanvas ? `<button type="button" class="wb-btn wb-btn-secondary wb-btn-xs spring-btn" data-cs-locate="${idx}" title="切到交互画布并以该提交为中心开窗定位">在画布中定位</button>` : ""}
                 <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" data-cs-diff="${idx}">详尽 Diff</button>
                 <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" data-cs-checkout="${idx}" title="检出该提交（进入游离 HEAD，可在底部栏点击「在此建分支」固化）">检出 (游离)</button>
                 <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" data-cs-branch="${idx}">建分支</button>
@@ -159,6 +161,14 @@ export function openCommitSearchModal(
         })
         .join("");
 
+      resultsEl.querySelectorAll<HTMLButtonElement>("[data-cs-locate]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const item = commits[Number(btn.dataset.csLocate)];
+          if (!item || !ctx.onLocateInCanvas) return;
+          closeAndCleanup();
+          void ctx.onLocateInCanvas(item.oid, item.subject);
+        });
+      });
       resultsEl.querySelectorAll<HTMLButtonElement>("[data-cs-diff]").forEach((btn) => {
         btn.addEventListener("click", () => {
           const item = commits[Number(btn.dataset.csDiff)];

@@ -24,8 +24,70 @@ const MAX_WORKTREE_DEPTH = 4;
 const MAX_WORKTREE_WATCHERS = 150;
 const MAX_DIRTY_STAT_FILES = 500;
 const MAX_DIRTY_HASH_FILES = 200;
-const MAX_DIRTY_HASH_FILE_BYTES = 128 * 1024;
-const MAX_DIRTY_HASH_TOTAL_BYTES = 2 * 1024 * 1024;
+const MAX_DIRTY_HASH_FILE_BYTES = 64 * 1024;
+const MAX_DIRTY_HASH_TOTAL_BYTES = 1 * 1024 * 1024;
+const UNTRACKED_STAT_ONLY_THRESHOLD = 100;
+
+export interface PrioritizedDirtyStatus {
+  workingTreeTotal: number;
+  trackedCount: number;
+  untrackedCount: number;
+  entries: Array<{ path: string; tracked: boolean }>;
+}
+
+/**
+ * Prioritize tracked modified files ahead of untracked files when building the
+ * dirty-file stat/hash budget so large untracked directories never starve
+ * content-hash detection on tracked edits.
+ */
+export function prioritizeDirtyStatusPaths(
+  statusPorcelainZ: string,
+  maxStatFiles = MAX_DIRTY_STAT_FILES
+): PrioritizedDirtyStatus {
+  const tokens = statusPorcelainZ.split("\0");
+  const trackedPaths: string[] = [];
+  const untrackedPaths: string[] = [];
+  const seen = new Set<string>();
+  let workingTreeTotal = 0;
+  let trackedCount = 0;
+  let untrackedCount = 0;
+
+  for (let i = 0; i < tokens.length; i++) {
+    const entry = tokens[i];
+    if (!entry || entry.length < 4) continue;
+    const x = entry[0];
+    const y = entry[1];
+    const relPath = entry.slice(3);
+    const isUntracked = x === "?" && y === "?";
+    workingTreeTotal += 1;
+    if (isUntracked) untrackedCount += 1;
+    else trackedCount += 1;
+
+    if (relPath && !seen.has(relPath)) {
+      seen.add(relPath);
+      if (isUntracked) {
+        if (untrackedPaths.length < maxStatFiles) untrackedPaths.push(relPath);
+      } else {
+        if (trackedPaths.length < maxStatFiles) trackedPaths.push(relPath);
+      }
+    }
+    if ((x === "R" || y === "R" || x === "C" || y === "C") && i + 1 < tokens.length) {
+      i += 1;
+    }
+  }
+
+  const entries: Array<{ path: string; tracked: boolean }> = [];
+  for (const p of trackedPaths) {
+    if (entries.length >= maxStatFiles) break;
+    entries.push({ path: p, tracked: true });
+  }
+  for (const p of untrackedPaths) {
+    if (entries.length >= maxStatFiles) break;
+    entries.push({ path: p, tracked: false });
+  }
+
+  return { workingTreeTotal, trackedCount, untrackedCount, entries };
+}
 
 const IGNORED_WORKTREE_DIRS = new Set([
   ".git",
@@ -248,36 +310,22 @@ export async function computeRepoVersion(
   const branch = branchRes.code === 0 ? branchRes.stdout.trim() || "HEAD" : "HEAD";
   const refsHash = sha256Short(refsRes.stdout);
 
-  const tokens = statusRes.stdout.split("\0");
-  const dirtyPaths: string[] = [];
-  const seenDirty = new Set<string>();
-  let workingTreeTotal = 0;
-  for (let i = 0; i < tokens.length; i++) {
-    const entry = tokens[i];
-    if (!entry || entry.length < 4) continue;
-    const x = entry[0];
-    const y = entry[1];
-    const relPath = entry.slice(3);
-    workingTreeTotal += 1;
-    if (relPath && !seenDirty.has(relPath) && dirtyPaths.length < MAX_DIRTY_STAT_FILES) {
-      seenDirty.add(relPath);
-      dirtyPaths.push(relPath);
-    }
-    if ((x === "R" || y === "R" || x === "C" || y === "C") && i + 1 < tokens.length) {
-      i += 1;
-    }
-  }
+  const { workingTreeTotal, untrackedCount, entries: prioritizedDirty } =
+    prioritizeDirtyStatusPaths(statusRes.stdout, MAX_DIRTY_STAT_FILES);
+  const skipUntrackedContentHash = untrackedCount > UNTRACKED_STAT_ONLY_THRESHOLD;
 
   const dirtyEntries: string[] = [];
   let hashedFiles = 0;
   let hashedBytes = 0;
-  for (const relPath of dirtyPaths) {
+  for (const { path: relPath, tracked } of prioritizedDirty) {
     const fullPath = path.join(resolved, relPath);
     try {
       const st = await fsp.lstat(fullPath);
       if (st.isFile()) {
         let stamp = `${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+        const allowContentHash = tracked || !skipUntrackedContentHash;
         if (
+          allowContentHash &&
           st.size <= MAX_DIRTY_HASH_FILE_BYTES &&
           hashedFiles < MAX_DIRTY_HASH_FILES &&
           hashedBytes + st.size <= MAX_DIRTY_HASH_TOTAL_BYTES

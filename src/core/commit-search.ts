@@ -18,7 +18,7 @@ function validateSearchRef(ref: string): string {
   return trimmed;
 }
 
-function validateSearchFilePath(repoRoot: string, filePath: string): string {
+export function validateRepoRelativePath(repoRoot: string, filePath: string): string {
   const trimmed = filePath.trim();
   if (!trimmed) return "";
   if (trimmed.includes("\0")) {
@@ -34,6 +34,29 @@ function validateSearchFilePath(repoRoot: string, filePath: string): string {
     throw new Error("筛选文件路径不能超出仓库根目录");
   }
   return trimmed.replace(/\\/g, "/");
+}
+
+export function validateDateSpec(raw: string, label: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (
+    trimmed.length > 64 ||
+    trimmed.startsWith("-") ||
+    /[\0\r\n]/.test(trimmed) ||
+    !/^[0-9a-zA-Z\s:+\-./,_]+$/.test(trimmed)
+  ) {
+    throw new Error(`非法${label}格式: ${trimmed}`);
+  }
+  return trimmed;
+}
+
+export function validateAuthorFilter(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (trimmed.length > 200 || /[\0\r\n]/.test(trimmed)) {
+    throw new Error("非法作者筛选条件");
+  }
+  return trimmed;
 }
 
 export function buildCommitSearchGitArgs(filter: CommitSearchFilter): string[] {
@@ -109,7 +132,7 @@ export async function searchLocalCommits(
     text: filter.text?.trim() || undefined,
     author: filter.author?.trim() || undefined,
     ref: filter.ref ? validateSearchRef(filter.ref) : undefined,
-    filePath: filter.filePath ? validateSearchFilePath(repoRoot, filter.filePath) : undefined,
+    filePath: filter.filePath ? validateRepoRelativePath(repoRoot, filter.filePath) : undefined,
     limit
   };
 

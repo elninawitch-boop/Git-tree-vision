@@ -8,9 +8,14 @@ import { describe, it } from "node:test";
 import {
   computeRepoVersion,
   hasRepoVersionChanged,
+  prioritizeDirtyStatusPaths,
   RepoWatcher,
   resolveGitDirs
 } from "../.tmp-test/repo-watcher.mjs";
+import {
+  POLL_BACKOFF_SCHEDULE_MS,
+  computeNextPollIntervalMs
+} from "../.tmp-test/repo-sync.mjs";
 
 const TMP_BASE = process.env.GTV_TEST_TMP || os.tmpdir();
 
@@ -326,5 +331,66 @@ describe("Task 2.2 RepoWatcher & version fingerprint", () => {
     } finally {
       env.cleanup();
     }
+  });
+
+  it("prioritizes tracked dirty files ahead of large untracked sets and detects large-file stat updates (Task 3.4)", async () => {
+    // 600 untracked entries followed by 2 tracked edits -> tracked MUST come first
+    const parts = [];
+    for (let i = 0; i < 600; i++) parts.push(`?? untracked-${i}.txt`);
+    parts.push(" M tracked-a.ts", "M  tracked-b.ts");
+    const statusZ = parts.join("\0") + "\0";
+
+    const prioritized = prioritizeDirtyStatusPaths(statusZ, 500);
+    assert.equal(prioritized.workingTreeTotal, 602);
+    assert.equal(prioritized.trackedCount, 2);
+    assert.equal(prioritized.untrackedCount, 600);
+    assert.equal(prioritized.entries.length, 500);
+    assert.equal(prioritized.entries[0].path, "tracked-a.ts");
+    assert.equal(prioritized.entries[0].tracked, true);
+    assert.equal(prioritized.entries[1].path, "tracked-b.ts");
+    assert.equal(prioritized.entries[1].tracked, true);
+
+    const env = createTempRepo();
+    try {
+      const tracked = path.join(env.repo, "tracked.txt");
+      const largeFile = path.join(env.repo, "big.bin");
+      fs.writeFileSync(tracked, "v1\n", "utf8");
+      fs.writeFileSync(largeFile, "x".repeat(200_000), "utf8");
+      git(env.repo, ["add", "tracked.txt", "big.bin"]);
+      git(env.repo, ["commit", "-m", "add tracked and big"]);
+
+      for (let i = 0; i < 120; i++) {
+        fs.writeFileSync(path.join(env.repo, `u-${i}.tmp`), `u${i}`, "utf8");
+      }
+      fs.writeFileSync(tracked, "v2\n", "utf8");
+      const v1 = await computeRepoVersion(env.repo);
+      assert.ok(v1);
+
+      // Content edit to tracked file with identical length must change version
+      fs.writeFileSync(tracked, "v3\n", "utf8");
+      const v2 = await computeRepoVersion(env.repo);
+      assert.ok(v2);
+      assert.equal(hasRepoVersionChanged(v1, v2), true);
+
+      // Large (>64KB) file edit falls back to size+mtimeMs stat stamp and changes version
+      await sleep(30);
+      fs.writeFileSync(largeFile, "y".repeat(200_005), "utf8");
+      const v3 = await computeRepoVersion(env.repo);
+      assert.ok(v3);
+      assert.equal(hasRepoVersionChanged(v2, v3), true);
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("backs off MCP fallback polling interval cleanly from 2.5s to 5s to 8s cap (Task 3.4)", () => {
+    assert.deepEqual([...POLL_BACKOFF_SCHEDULE_MS], [2500, 2500, 2500, 5000, 5000, 8000]);
+    assert.equal(computeNextPollIntervalMs(0), 2500);
+    assert.equal(computeNextPollIntervalMs(2), 2500);
+    assert.equal(computeNextPollIntervalMs(3), 5000);
+    assert.equal(computeNextPollIntervalMs(4), 5000);
+    assert.equal(computeNextPollIntervalMs(5), 8000);
+    assert.equal(computeNextPollIntervalMs(99), 8000);
+    assert.equal(computeNextPollIntervalMs(-5), 2500);
   });
 });

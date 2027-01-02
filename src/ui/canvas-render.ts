@@ -15,6 +15,13 @@ export function cubicPath(x1: number, y1: number, x2: number, y2: number): strin
   return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
 }
 
+export interface CanvasScopeFilter {
+  since?: string;
+  until?: string;
+  author?: string;
+  filePath?: string;
+}
+
 export interface CanvasRenderViewState {
   zoom: number;
   isDark: boolean;
@@ -25,6 +32,7 @@ export interface CanvasRenderViewState {
   filterQuery: string;
   overviewMode: boolean;
   minimapOpen: boolean;
+  scopeFilter: CanvasScopeFilter;
 }
 
 export interface CanvasRefIndex {
@@ -193,6 +201,24 @@ export function renderCanvasShellHtml(
   const outRemoteCount = data.remoteBranches.filter((r) => r.inWindow === false).length;
   const outCount = outLocalCount + outRemoteCount;
 
+  const sf = view.scopeFilter || {};
+  const timePresets = [
+    { value: "", label: "全部窗口" },
+    { value: "1 month ago", label: "最近 1 个月" },
+    { value: "3 months ago", label: "最近 3 个月" },
+    { value: "6 months ago", label: "最近 6 个月" }
+  ];
+  const curSince = sf.since || "";
+  const isCustomSince = Boolean(curSince && !timePresets.some((p) => p.value === curSince));
+  const hasAdvancedScope = Boolean(sf.filePath || sf.author || sf.until || isCustomSince);
+  const hasAnyScope = Boolean(sf.since || sf.until || sf.author || sf.filePath);
+
+  const scopeBadges: string[] = [];
+  if (sf.since) scopeBadges.push(`起始: ${escapeHtml(sf.since)}`);
+  if (sf.until) scopeBadges.push(`截止: ${escapeHtml(sf.until)}`);
+  if (sf.author) scopeBadges.push(`作者: ${escapeHtml(sf.author)}`);
+  if (sf.filePath) scopeBadges.push(`路径: ${escapeHtml(sf.filePath)}`);
+
   return `
     <div class="ic-shell">
       <div class="ic-toolbar">
@@ -202,10 +228,24 @@ export function renderCanvasShellHtml(
         </div>
         <div class="ic-controls">
           <div class="ic-filter-box">
-            <input type="search" id="ic-filter-input" class="wb-input wb-input-sm ic-filter-input" placeholder="筛选提交/作者/分支…" value="${escapeHtml(view.filterQuery)}" aria-label="画布快速筛选" />
+            <input type="search" id="ic-filter-input" class="wb-input wb-input-sm ic-filter-input" placeholder="筛选当前窗口…" title="仅筛选当前已加载窗口节点；全库匹配请点「全库搜」" value="${escapeHtml(view.filterQuery)}" aria-label="画布快速筛选" />
             <span class="ic-filter-count" id="ic-filter-count" hidden></span>
-            <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" id="ic-filter-deep" title="在全仓库历史中按作者、文件路径或关键字深度搜索">全库搜</button>
+            <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" id="ic-filter-deep" title="全库匹配请点全库搜（支持按作者、文件路径、引用搜索并在画布中定位）">全库搜</button>
           </div>
+          <select id="ic-scope-time" class="wb-select ic-scope-select" aria-label="时间范围过滤" title="切换画布时间窗口粒度">
+            ${timePresets
+              .map(
+                (p) =>
+                  `<option value="${escapeHtml(p.value)}" ${curSince === p.value ? "selected" : ""}>${escapeHtml(p.label)}</option>`
+              )
+              .join("")}
+            ${
+              isCustomSince
+                ? `<option value="${escapeHtml(curSince)}" selected>${escapeHtml(curSince)}</option>`
+                : ""
+            }
+          </select>
+          <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn ${hasAdvancedScope ? "active-util" : ""}" id="ic-scope-filter-btn" title="按相对路径、作者或时间范围过滤画布">范围/路径</button>
           <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn ${view.pairMode ? "active-util" : ""}" id="ic-pair-mode-btn"
             title="开启双选模式（也可随时按住 Shift 依次点击两个分支或提交）">
             🔗 双选操作
@@ -235,6 +275,18 @@ export function renderCanvasShellHtml(
           </div>
         </div>
       </div>
+
+      ${
+        hasAnyScope
+          ? `<div class="ic-scope-banner" id="ic-scope-banner">
+              <div class="ic-scope-badges">
+                <strong>当前范围过滤：</strong>
+                ${scopeBadges.map((b) => `<span class="wb-badge wb-badge-accent">${b}</span>`).join("")}
+              </div>
+              <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" id="ic-scope-clear">清除范围</button>
+            </div>`
+          : ""
+      }
 
       ${
         view.pairMode || view.pairSource
@@ -349,5 +401,44 @@ export function renderOutOfWindowBranchesModalHtml(data: CanvasData): string {
     </div>
     <div class="wb-modal-footer">
       <button type="button" class="wb-btn wb-btn-ghost spring-btn" id="oow-cancel">关闭</button>
+    </div>`;
+}
+
+export function renderScopeFilterModalHtml(current: CanvasScopeFilter): string {
+  return `
+    <div class="wb-modal-header">
+      <span>画布范围过滤（时间 / 作者 / 路径）</span>
+      <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" id="sf-close">✕</button>
+    </div>
+    <div class="wb-modal-body" style="display:grid;gap:10px;">
+      <label style="display:grid;gap:4px;">
+        <span style="font-size:12px;font-weight:600;">只看路径（仓库相对路径）</span>
+        <input id="sf-file" class="wb-input" type="text" placeholder="如 src/ui/canvas.ts 或 src/core" value="${escapeHtml(current.filePath || "")}" spellcheck="false" />
+      </label>
+      <label style="display:grid;gap:4px;">
+        <span style="font-size:12px;font-weight:600;">作者名或邮箱</span>
+        <input id="sf-author" class="wb-input" type="text" placeholder="如 Alice 或 alice@example.com" value="${escapeHtml(current.author || "")}" />
+      </label>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        <label style="display:grid;gap:4px;">
+          <span style="font-size:12px;font-weight:600;">起始时间 (--since)</span>
+          <input id="sf-since" class="wb-input" type="text" placeholder="如 1 month ago 或 2026-01-01" value="${escapeHtml(current.since || "")}" />
+        </label>
+        <label style="display:grid;gap:4px;">
+          <span style="font-size:12px;font-weight:600;">截止时间 (--until)</span>
+          <input id="sf-until" class="wb-input" type="text" placeholder="如 2026-12-31" value="${escapeHtml(current.until || "")}" />
+        </label>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+        <span style="font-size:11px;color:var(--wb-muted);">快捷时间：</span>
+        <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" data-sf-preset="1 month ago">最近 1 个月</button>
+        <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" data-sf-preset="3 months ago">最近 3 个月</button>
+        <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" data-sf-preset="1 year ago">最近 1 年</button>
+      </div>
+    </div>
+    <div class="wb-modal-footer">
+      <button type="button" class="wb-btn wb-btn-ghost spring-btn" id="sf-clear">清除过滤</button>
+      <button type="button" class="wb-btn wb-btn-ghost spring-btn" id="sf-cancel">取消</button>
+      <button type="button" class="wb-btn spring-btn" id="sf-apply">应用过滤</button>
     </div>`;
 }

@@ -31,6 +31,7 @@ export interface CanvasViewportPoolOptions {
   getActiveDragOid: () => string | null;
   getFilterMatchOids: () => ReadonlySet<string> | null;
   getHoverTargetOid: () => string | null;
+  getLocateFlashOid?: () => string | null;
 }
 
 export interface CanvasViewportPool {
@@ -70,12 +71,15 @@ export function createCanvasViewportPool(opts: CanvasViewportPoolOptions): Canva
     const isPairCommitSource =
       !node.isWorktree && pairSource?.kind === "commit" && pairSource.sha === oid;
     const isDropTarget = hoverTargetOid === oid;
+    const locateFlashOid = opts.getLocateFlashOid?.() ?? null;
+    const isLocateFlash = !node.isWorktree && Boolean(locateFlashOid) && oid === locateFlashOid;
 
     el.classList.toggle("worktree", Boolean(node.isWorktree));
     el.classList.toggle("is-head", isHead);
     el.classList.toggle("is-selected", isSelected);
     el.classList.toggle("ic-pair-source", isPairCommitSource);
     el.classList.toggle("drop-target", isDropTarget);
+    el.classList.toggle("is-locate-flash", isLocateFlash);
 
     if (filterMatches === null) {
       el.classList.remove("is-filter-dim", "is-filter-match");
@@ -129,6 +133,7 @@ export function createCanvasViewportPool(opts: CanvasViewportPoolOptions): Canva
           "is-selected",
           "ic-pair-source",
           "drop-target",
+          "is-locate-flash",
           "is-filter-dim",
           "is-filter-match"
         );
@@ -245,8 +250,10 @@ export function createCanvasViewportPool(opts: CanvasViewportPoolOptions): Canva
 
   const updateSelectionVisuals = () => {
     const selectedOid = opts.getSelectedOid();
+    const locateFlashOid = opts.getLocateFlashOid?.() ?? null;
     for (const [oid, el] of mountedNodes) {
       el.classList.toggle("is-selected", oid !== "__WORKTREE__" && oid === selectedOid);
+      el.classList.toggle("is-locate-flash", oid !== "__WORKTREE__" && Boolean(locateFlashOid) && oid === locateFlashOid);
     }
   };
 

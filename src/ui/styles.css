@@ -1291,6 +1291,51 @@ web-git-graph {
   flex-wrap: wrap;
 }
 
+.ic-scope-select {
+  height: 24px;
+  font-size: 11px;
+  padding: 0 6px;
+}
+
+.ic-scope-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 5px 12px;
+  background: color-mix(in srgb, var(--wb-accent) 10%, var(--wb-bg));
+  border-bottom: 1px solid color-mix(in srgb, var(--wb-accent) 32%, var(--wb-border));
+  font-size: 11px;
+  color: var(--wb-text);
+  flex-shrink: 0;
+}
+
+.ic-scope-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ic-node-anchor.is-locate-flash .ic-circle {
+  transform: scale(1.24);
+  border-color: var(--wb-accent) !important;
+  box-shadow: 0 0 0 7px color-mix(in srgb, var(--wb-accent) 44%, transparent);
+  animation: ic-locate-pulse 0.7s cubic-bezier(0.22, 1, 0.36, 1) 2;
+}
+
+@keyframes ic-locate-pulse {
+  0%, 100% {
+    transform: scale(1.16);
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--wb-accent) 44%, transparent);
+  }
+  50% {
+    transform: scale(1.3);
+    box-shadow: 0 0 0 11px color-mix(in srgb, var(--wb-accent) 18%, transparent);
+  }
+}
+
 .ic-canvas-body {
   position: relative;
   flex: 1;
@@ -2407,6 +2452,26 @@ web-git-graph {
   white-space: pre;
 }
 
+.wb-commit-desc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 0 auto;
+}
+
+.wb-commit-left .wb-textarea {
+  min-height: 112px;
+  max-height: 28vh;
+  flex: 1 0 auto;
+}
+
+.wb-commit-hint {
+  font-size: 11px;
+  color: var(--wb-muted);
+  line-height: 1.45;
+  flex-shrink: 0;
+}
+
 @media (max-width: 780px) {
   .wb-commit-split {
     grid-template-columns: 1fr;
@@ -2416,6 +2481,13 @@ web-git-graph {
     border-right: 0;
     border-bottom: 1px solid var(--wb-border);
     overflow-y: visible;
+  }
+  .wb-commit-desc-field {
+    flex: 0 0 auto;
+  }
+  .wb-commit-left .wb-textarea {
+    min-height: 96px;
+    max-height: 220px;
   }
   .wb-commit-right {
     min-height: 260px;

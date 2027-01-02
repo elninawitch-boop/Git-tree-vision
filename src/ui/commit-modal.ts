@@ -232,11 +232,11 @@ export function createCommitModalController(ctx: CommitModalContext): CommitModa
                   <span style="font-weight:600;font-size:12px;">提交摘要 (Summary) <span style="color:var(--wb-danger);">*</span></span>
                   <input id="cm-summary" class="wb-input" type="text" placeholder="简要说明本次改动，如 feat: add push modal" value="${escapeHtml(draftSummary)}" />
                 </label>
-                <label style="display:grid;gap:4px;flex:1;min-height:0;">
+                <label class="wb-commit-desc-field">
                   <span style="font-weight:600;font-size:12px;">详细描述 (Description，可选)</span>
                   <textarea id="cm-desc" class="wb-textarea" placeholder="补充改动背景或细节…">${escapeHtml(draftDesc)}</textarea>
                 </label>
-                <div style="font-size:11px;color:var(--wb-muted);">提示：点击文件名可右侧预览 Diff 与按块暂存；按 <code>Ctrl+Enter</code> 可快速提交。</div>
+                <div class="wb-commit-hint">提示：点击文件名可右侧预览 Diff 与按块暂存；按 <code>Ctrl+Enter</code> 可快速提交。</div>
               </div>
               <div class="wb-commit-right" id="cm-diff-pane">
                 <div class="wb-diff-empty">${files.length === 0 ? "暂无文件改动可预览。" : "正在读取文件差异…"}</div>

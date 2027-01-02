@@ -39987,9 +39987,163 @@ async function dispatchMutatingAction(ctx, args) {
   }
 }
 
+// src/core/commit-search.ts
+import path4 from "node:path";
+var LOG_FORMAT = "--format=%H%x09%P%x09%an%x09%ae%x09%aI%x09%s%x09%D";
+function validateSearchRef(ref) {
+  const trimmed = ref.trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("-") || /[\s\0]/.test(trimmed)) {
+    throw new Error(`\u975E\u6CD5\u641C\u7D22\u5F15\u7528: ${trimmed}`);
+  }
+  return trimmed;
+}
+function validateRepoRelativePath(repoRoot, filePath) {
+  const trimmed = filePath.trim();
+  if (!trimmed) return "";
+  if (trimmed.includes("\0")) {
+    throw new Error("\u6587\u4EF6\u8DEF\u5F84\u5305\u542B\u975E\u6CD5\u5B57\u7B26");
+  }
+  if (path4.isAbsolute(trimmed) || /^[a-zA-Z]:/.test(trimmed)) {
+    throw new Error("\u7B5B\u9009\u6587\u4EF6\u8DEF\u5F84\u5FC5\u987B\u4E3A\u4ED3\u5E93\u76F8\u5BF9\u8DEF\u5F84");
+  }
+  const normalizedRoot = path4.resolve(repoRoot);
+  const resolved = path4.resolve(normalizedRoot, trimmed);
+  const rel = path4.relative(normalizedRoot, resolved);
+  if (rel === ".." || rel.startsWith(`..${path4.sep}`) || path4.isAbsolute(rel)) {
+    throw new Error("\u7B5B\u9009\u6587\u4EF6\u8DEF\u5F84\u4E0D\u80FD\u8D85\u51FA\u4ED3\u5E93\u6839\u76EE\u5F55");
+  }
+  return trimmed.replace(/\\/g, "/");
+}
+function validateDateSpec(raw, label) {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (trimmed.length > 64 || trimmed.startsWith("-") || /[\0\r\n]/.test(trimmed) || !/^[0-9a-zA-Z\s:+\-./,_]+$/.test(trimmed)) {
+    throw new Error(`\u975E\u6CD5${label}\u683C\u5F0F: ${trimmed}`);
+  }
+  return trimmed;
+}
+function validateAuthorFilter(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (trimmed.length > 200 || /[\0\r\n]/.test(trimmed)) {
+    throw new Error("\u975E\u6CD5\u4F5C\u8005\u7B5B\u9009\u6761\u4EF6");
+  }
+  return trimmed;
+}
+function buildCommitSearchGitArgs(filter) {
+  const limit = Math.max(1, Math.min(200, filter.limit ?? 50));
+  const args = [
+    "--no-optional-locks",
+    "--literal-pathspecs",
+    "log",
+    `--max-count=${limit + 1}`,
+    "--regexp-ignore-case",
+    "--fixed-strings",
+    LOG_FORMAT
+  ];
+  const text = filter.text?.trim();
+  if (text) {
+    args.push(`--grep=${text}`);
+  }
+  const author = filter.author?.trim();
+  if (author) {
+    args.push(`--author=${author}`);
+  }
+  const ref = filter.ref ? validateSearchRef(filter.ref) : "";
+  if (ref) {
+    args.push(ref);
+  } else {
+    args.push("--branches", "--remotes", "--tags");
+  }
+  args.push("--");
+  const filePath = filter.filePath?.trim();
+  if (filePath) {
+    args.push(filePath.replace(/\\/g, "/"));
+  }
+  return args;
+}
+function parseCommitSearchOutput(stdout) {
+  if (!stdout) return [];
+  const items = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    if (!line) continue;
+    const parts = line.split("	");
+    if (parts.length < 6) continue;
+    const [oid2, parentsRaw, authorName, authorEmail, authoredAt, ...rest] = parts;
+    if (!oid2) continue;
+    const refsRaw = parts.length >= 7 ? rest.pop() ?? "" : "";
+    const subject = rest.join("	") || "(\u65E0\u63D0\u4EA4\u8BF4\u660E)";
+    const refs = refsRaw.split(",").map((r2) => r2.trim()).filter(Boolean);
+    items.push({
+      oid: oid2,
+      parents: (parentsRaw || "").split(" ").filter(Boolean),
+      authorName: authorName || "Unknown",
+      authorEmail: authorEmail || "",
+      authoredAt: authoredAt || "",
+      subject,
+      refs
+    });
+  }
+  return items;
+}
+async function searchLocalCommits(repoRoot, filter, runGit2) {
+  const limit = Math.max(1, Math.min(200, filter.limit ?? 50));
+  const sanitizedFilter = {
+    text: filter.text?.trim() || void 0,
+    author: filter.author?.trim() || void 0,
+    ref: filter.ref ? validateSearchRef(filter.ref) : void 0,
+    filePath: filter.filePath ? validateRepoRelativePath(repoRoot, filter.filePath) : void 0,
+    limit
+  };
+  const res = await runGit2(repoRoot, buildCommitSearchGitArgs(sanitizedFilter), {
+    allowFailure: true
+  });
+  if (res.code !== 0) {
+    const errText = (res.stderr || res.stdout || "").trim();
+    if (/does not have any commits yet|your current branch .* does not have any commits/i.test(errText)) {
+      return { repoRoot: path4.resolve(repoRoot), total: 0, truncated: false, commits: [] };
+    }
+    throw new Error(errText || "\u641C\u7D22\u63D0\u4EA4\u5931\u8D25");
+  }
+  let commits = parseCommitSearchOutput(res.stdout);
+  const qText = sanitizedFilter.text;
+  if (qText && /^[0-9a-f]{4,40}$/i.test(qText) && !sanitizedFilter.author && !sanitizedFilter.filePath) {
+    const revRes = await runGit2(
+      repoRoot,
+      ["rev-parse", "--verify", "--quiet", `${qText}^{commit}`],
+      { allowFailure: true }
+    );
+    const exactSha = revRes.code === 0 ? revRes.stdout.trim() : "";
+    if (exactSha && !commits.some((c) => c.oid === exactSha)) {
+      const singleRes = await runGit2(
+        repoRoot,
+        ["--no-optional-locks", "log", "-1", LOG_FORMAT, exactSha],
+        { allowFailure: true }
+      );
+      if (singleRes.code === 0) {
+        const [single] = parseCommitSearchOutput(singleRes.stdout);
+        if (single) {
+          commits = [single, ...commits];
+        }
+      }
+    }
+  }
+  const truncated = commits.length > limit;
+  if (truncated) {
+    commits = commits.slice(0, limit);
+  }
+  return {
+    repoRoot: path4.resolve(repoRoot),
+    total: commits.length,
+    truncated,
+    commits
+  };
+}
+
 // src/core/canvas-data.ts
 var ANCHOR_OID_RE = /^[0-9a-fA-F]{7,64}$/;
-var LOG_FORMAT = "--format=%H%x09%P%x09%an%x09%ae%x09%aI%x09%cI%x09%s";
+var LOG_FORMAT2 = "--format=%H%x09%P%x09%an%x09%ae%x09%aI%x09%cI%x09%s";
 function clampInt(value, min, max) {
   return Math.max(min, Math.min(max, Math.round(value)));
 }
@@ -40027,6 +40181,53 @@ function parseTagRefs(stdout) {
     return { name: name || "", sha: peeledSha || objectName || "" };
   }).filter((r2) => r2.name && r2.sha);
 }
+function detectCollapsibleLinearSegments(commits, pinnedShas, minLength = 4) {
+  const byOid = new Map(commits.map((c) => [c.oid, c]));
+  const childCount = /* @__PURE__ */ new Map();
+  for (const c of commits) {
+    for (const p2 of c.parents) {
+      if (byOid.has(p2)) {
+        childCount.set(p2, (childCount.get(p2) ?? 0) + 1);
+      }
+    }
+  }
+  const isCollapsible = (c) => {
+    if (pinnedShas.has(c.oid)) return false;
+    if (c.parents.length !== 1) return false;
+    if (c.hasHiddenAncestors) return false;
+    if ((childCount.get(c.oid) ?? 0) !== 1) return false;
+    return byOid.has(c.parents[0]);
+  };
+  const visited = /* @__PURE__ */ new Set();
+  const segments = [];
+  for (const c of commits) {
+    if (visited.has(c.oid) || !isCollapsible(c)) continue;
+    let hasCollapsibleChild = false;
+    for (const other of commits) {
+      if (other.parents.includes(c.oid) && isCollapsible(other)) {
+        hasCollapsibleChild = true;
+        break;
+      }
+    }
+    if (hasCollapsibleChild) continue;
+    const oids = [];
+    let cur = c;
+    while (cur && !visited.has(cur.oid) && isCollapsible(cur)) {
+      visited.add(cur.oid);
+      oids.push(cur.oid);
+      cur = byOid.get(cur.parents[0]);
+    }
+    if (oids.length >= minLength) {
+      segments.push({
+        headOid: oids[0],
+        tailOid: oids[oids.length - 1],
+        oids,
+        count: oids.length
+      });
+    }
+  }
+  return segments;
+}
 async function buildLocalCanvasData(ctx, repoRoot, optionsOrLimit) {
   const opts = typeof optionsOrLimit === "number" ? { limit: optionsOrLimit } : optionsOrLimit ?? {};
   const mainCount = clampInt(opts.mainCount ?? opts.limit ?? 40, 8, 80);
@@ -40037,6 +40238,25 @@ async function buildLocalCanvasData(ctx, repoRoot, optionsOrLimit) {
     20
   );
   const branchCommitDepth = clampInt(opts.branchCommitDepth ?? 6, 1, 12);
+  const since = opts.since ? validateDateSpec(opts.since, "\u8D77\u59CB\u65F6\u95F4") : "";
+  const until = opts.until ? validateDateSpec(opts.until, "\u622A\u6B62\u65F6\u95F4") : "";
+  const author = opts.author ? validateAuthorFilter(opts.author) : "";
+  const filePath = opts.filePath ? validateRepoRelativePath(repoRoot, opts.filePath) : "";
+  const hasScopeFilter = Boolean(since || until || author || filePath);
+  const hasContentScopeFilter = Boolean(author || filePath);
+  const buildLogArgs = (extra, revisions) => {
+    const args = ["--no-optional-locks"];
+    if (filePath) args.push("--literal-pathspecs");
+    args.push("log", ...extra);
+    if (author) {
+      args.push("--regexp-ignore-case", "--fixed-strings", `--author=${author}`);
+    }
+    if (since) args.push(`--since=${since}`);
+    if (until) args.push(`--until=${until}`);
+    args.push(LOG_FORMAT2, ...revisions, "--");
+    if (filePath) args.push(filePath);
+    return args;
+  };
   const inspection = await ctx.inspectLocalPath(repoRoot);
   if (!inspection.isGitRepo || !inspection.repoId) {
     throw new Error(`\u76EE\u6807\u76EE\u5F55\u4E0D\u662F Git \u4ED3\u5E93: ${repoRoot}`);
@@ -40098,26 +40318,36 @@ async function buildLocalCanvasData(ctx, repoRoot, optionsOrLimit) {
   const commitMap = /* @__PURE__ */ new Map();
   let spineCommits = [];
   if (spineAnchor) {
-    const spineRes = await ctx.runGit(
-      repoRoot,
-      [
-        "--no-optional-locks",
-        "log",
-        "--first-parent",
-        `--max-count=${mainCount}`,
-        LOG_FORMAT,
-        spineAnchor,
-        "--"
-      ],
-      { allowFailure: true }
-    );
+    const [spineRes, unmergedRes] = await Promise.all([
+      ctx.runGit(
+        repoRoot,
+        buildLogArgs(
+          hasContentScopeFilter ? ["--topo-order", `--max-count=${mainCount}`] : ["--first-parent", `--max-count=${mainCount}`],
+          [spineAnchor]
+        ),
+        { allowFailure: true }
+      ),
+      branchTips > 0 ? ctx.runGit(
+        repoRoot,
+        [
+          "--no-optional-locks",
+          "for-each-ref",
+          "--no-merged",
+          spineAnchor,
+          "--format=%(refname:short)",
+          "refs/heads",
+          "refs/remotes"
+        ],
+        { allowFailure: true }
+      ) : Promise.resolve({ code: 0, stdout: "", stderr: "" })
+    ]);
     if (spineRes.code === 0) {
       spineCommits = parseLogCommits(spineRes.stdout);
       for (const c of spineCommits) {
         if (!commitMap.has(c.oid)) commitMap.set(c.oid, c);
       }
     }
-    if (branchTips > 0 && spineCommits.length > 0) {
+    if (!hasContentScopeFilter && branchTips > 0 && spineCommits.length > 0) {
       const MAX_MERGED_ARCS = 6;
       const MAX_MERGED_SIDE_COMMITS = 24;
       const mergeSideQueries = [];
@@ -40141,17 +40371,10 @@ async function buildLocalCanvasData(ctx, repoRoot, optionsOrLimit) {
           mergeSideQueries.map(
             ({ sideParent, firstParent }) => ctx.runGit(
               repoRoot,
-              [
-                "--no-optional-locks",
-                "log",
-                "--topo-order",
-                `--max-count=${branchCommitDepth}`,
-                LOG_FORMAT,
-                sideParent,
-                "--not",
-                firstParent,
-                "--"
-              ],
+              buildLogArgs(
+                ["--topo-order", `--max-count=${branchCommitDepth}`],
+                [sideParent, "--not", firstParent]
+              ),
               { allowFailure: true }
             )
           )
@@ -40170,19 +40393,6 @@ async function buildLocalCanvasData(ctx, repoRoot, optionsOrLimit) {
       }
     }
     if (branchTips > 0) {
-      const unmergedRes = await ctx.runGit(
-        repoRoot,
-        [
-          "--no-optional-locks",
-          "for-each-ref",
-          "--no-merged",
-          spineAnchor,
-          "--format=%(refname:short)",
-          "refs/heads",
-          "refs/remotes"
-        ],
-        { allowFailure: true }
-      );
       const unmergedNames = new Set(
         unmergedRes.code === 0 ? unmergedRes.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) : []
       );
@@ -40217,17 +40427,10 @@ async function buildLocalCanvasData(ctx, repoRoot, optionsOrLimit) {
           selectedTips.map(
             (tipSha) => ctx.runGit(
               repoRoot,
-              [
-                "--no-optional-locks",
-                "log",
-                "--topo-order",
-                `--max-count=${branchCommitDepth}`,
-                LOG_FORMAT,
-                tipSha,
-                "--not",
-                spineAnchor,
-                "--"
-              ],
+              buildLogArgs(
+                ["--topo-order", `--max-count=${branchCommitDepth}`],
+                [tipSha, "--not", spineAnchor]
+              ),
               { allowFailure: true }
             )
           )
@@ -40268,6 +40471,12 @@ async function buildLocalCanvasData(ctx, repoRoot, optionsOrLimit) {
     sha: t.sha,
     inWindow: commitMap.has(t.sha)
   })).sort((a, b) => Number(b.inWindow) - Number(a.inWindow) || a.name.localeCompare(b.name)).slice(0, 80);
+  const pinnedShas = /* @__PURE__ */ new Set();
+  if (inspection.headSha) pinnedShas.add(inspection.headSha);
+  for (const b of localRefs) pinnedShas.add(b.sha);
+  for (const r2 of remoteRefs) pinnedShas.add(r2.sha);
+  for (const t of tagRefs) pinnedShas.add(t.sha);
+  const linearSegments = detectCollapsibleLinearSegments(commits, pinnedShas);
   const windowMeta = {
     mode: "window",
     anchorOid: spineAnchor,
@@ -40277,7 +40486,16 @@ async function buildLocalCanvasData(ctx, repoRoot, optionsOrLimit) {
     loadedCount: commits.length,
     totalLocalBranches: localBranches.length,
     outOfWindowLocalCount: localBranches.filter((b) => !b.inWindow).length,
-    outOfWindowRemoteCount: remoteBranches.filter((r2) => !r2.inWindow).length
+    outOfWindowRemoteCount: remoteBranches.filter((r2) => !r2.inWindow).length,
+    ...hasScopeFilter ? {
+      filters: {
+        ...since ? { since } : {},
+        ...until ? { until } : {},
+        ...author ? { author } : {},
+        ...filePath ? { filePath } : {}
+      }
+    } : {},
+    linearSegments
   };
   const undoStack = ctx.getState().canvasUndoMap[inspection.repoId] ?? [];
   return {
@@ -40295,144 +40513,6 @@ async function buildLocalCanvasData(ctx, repoRoot, optionsOrLimit) {
     inProgress,
     undoTop: undoStack[0] ? { id: undoStack[0].id, label: undoStack[0].label, action: undoStack[0].action } : null,
     windowMeta
-  };
-}
-
-// src/core/commit-search.ts
-import path4 from "node:path";
-var LOG_FORMAT2 = "--format=%H%x09%P%x09%an%x09%ae%x09%aI%x09%s%x09%D";
-function validateSearchRef(ref) {
-  const trimmed = ref.trim();
-  if (!trimmed) return "";
-  if (trimmed.startsWith("-") || /[\s\0]/.test(trimmed)) {
-    throw new Error(`\u975E\u6CD5\u641C\u7D22\u5F15\u7528: ${trimmed}`);
-  }
-  return trimmed;
-}
-function validateSearchFilePath(repoRoot, filePath) {
-  const trimmed = filePath.trim();
-  if (!trimmed) return "";
-  if (trimmed.includes("\0")) {
-    throw new Error("\u6587\u4EF6\u8DEF\u5F84\u5305\u542B\u975E\u6CD5\u5B57\u7B26");
-  }
-  if (path4.isAbsolute(trimmed) || /^[a-zA-Z]:/.test(trimmed)) {
-    throw new Error("\u7B5B\u9009\u6587\u4EF6\u8DEF\u5F84\u5FC5\u987B\u4E3A\u4ED3\u5E93\u76F8\u5BF9\u8DEF\u5F84");
-  }
-  const normalizedRoot = path4.resolve(repoRoot);
-  const resolved = path4.resolve(normalizedRoot, trimmed);
-  const rel = path4.relative(normalizedRoot, resolved);
-  if (rel === ".." || rel.startsWith(`..${path4.sep}`) || path4.isAbsolute(rel)) {
-    throw new Error("\u7B5B\u9009\u6587\u4EF6\u8DEF\u5F84\u4E0D\u80FD\u8D85\u51FA\u4ED3\u5E93\u6839\u76EE\u5F55");
-  }
-  return trimmed.replace(/\\/g, "/");
-}
-function buildCommitSearchGitArgs(filter) {
-  const limit = Math.max(1, Math.min(200, filter.limit ?? 50));
-  const args = [
-    "--no-optional-locks",
-    "--literal-pathspecs",
-    "log",
-    `--max-count=${limit + 1}`,
-    "--regexp-ignore-case",
-    "--fixed-strings",
-    LOG_FORMAT2
-  ];
-  const text = filter.text?.trim();
-  if (text) {
-    args.push(`--grep=${text}`);
-  }
-  const author = filter.author?.trim();
-  if (author) {
-    args.push(`--author=${author}`);
-  }
-  const ref = filter.ref ? validateSearchRef(filter.ref) : "";
-  if (ref) {
-    args.push(ref);
-  } else {
-    args.push("--branches", "--remotes", "--tags");
-  }
-  args.push("--");
-  const filePath = filter.filePath?.trim();
-  if (filePath) {
-    args.push(filePath.replace(/\\/g, "/"));
-  }
-  return args;
-}
-function parseCommitSearchOutput(stdout) {
-  if (!stdout) return [];
-  const items = [];
-  for (const line of stdout.split(/\r?\n/)) {
-    if (!line) continue;
-    const parts = line.split("	");
-    if (parts.length < 6) continue;
-    const [oid2, parentsRaw, authorName, authorEmail, authoredAt, ...rest] = parts;
-    if (!oid2) continue;
-    const refsRaw = parts.length >= 7 ? rest.pop() ?? "" : "";
-    const subject = rest.join("	") || "(\u65E0\u63D0\u4EA4\u8BF4\u660E)";
-    const refs = refsRaw.split(",").map((r2) => r2.trim()).filter(Boolean);
-    items.push({
-      oid: oid2,
-      parents: (parentsRaw || "").split(" ").filter(Boolean),
-      authorName: authorName || "Unknown",
-      authorEmail: authorEmail || "",
-      authoredAt: authoredAt || "",
-      subject,
-      refs
-    });
-  }
-  return items;
-}
-async function searchLocalCommits(repoRoot, filter, runGit2) {
-  const limit = Math.max(1, Math.min(200, filter.limit ?? 50));
-  const sanitizedFilter = {
-    text: filter.text?.trim() || void 0,
-    author: filter.author?.trim() || void 0,
-    ref: filter.ref ? validateSearchRef(filter.ref) : void 0,
-    filePath: filter.filePath ? validateSearchFilePath(repoRoot, filter.filePath) : void 0,
-    limit
-  };
-  const res = await runGit2(repoRoot, buildCommitSearchGitArgs(sanitizedFilter), {
-    allowFailure: true
-  });
-  if (res.code !== 0) {
-    const errText = (res.stderr || res.stdout || "").trim();
-    if (/does not have any commits yet|your current branch .* does not have any commits/i.test(errText)) {
-      return { repoRoot: path4.resolve(repoRoot), total: 0, truncated: false, commits: [] };
-    }
-    throw new Error(errText || "\u641C\u7D22\u63D0\u4EA4\u5931\u8D25");
-  }
-  let commits = parseCommitSearchOutput(res.stdout);
-  const qText = sanitizedFilter.text;
-  if (qText && /^[0-9a-f]{4,40}$/i.test(qText) && !sanitizedFilter.author && !sanitizedFilter.filePath) {
-    const revRes = await runGit2(
-      repoRoot,
-      ["rev-parse", "--verify", "--quiet", `${qText}^{commit}`],
-      { allowFailure: true }
-    );
-    const exactSha = revRes.code === 0 ? revRes.stdout.trim() : "";
-    if (exactSha && !commits.some((c) => c.oid === exactSha)) {
-      const singleRes = await runGit2(
-        repoRoot,
-        ["--no-optional-locks", "log", "-1", LOG_FORMAT2, exactSha],
-        { allowFailure: true }
-      );
-      if (singleRes.code === 0) {
-        const [single] = parseCommitSearchOutput(singleRes.stdout);
-        if (single) {
-          commits = [single, ...commits];
-        }
-      }
-    }
-  }
-  const truncated = commits.length > limit;
-  if (truncated) {
-    commits = commits.slice(0, limit);
-  }
-  return {
-    repoRoot: path4.resolve(repoRoot),
-    total: commits.length,
-    truncated,
-    commits
   };
 }
 
@@ -41055,8 +41135,50 @@ var MAX_WORKTREE_DEPTH = 4;
 var MAX_WORKTREE_WATCHERS = 150;
 var MAX_DIRTY_STAT_FILES = 500;
 var MAX_DIRTY_HASH_FILES = 200;
-var MAX_DIRTY_HASH_FILE_BYTES = 128 * 1024;
-var MAX_DIRTY_HASH_TOTAL_BYTES = 2 * 1024 * 1024;
+var MAX_DIRTY_HASH_FILE_BYTES = 64 * 1024;
+var MAX_DIRTY_HASH_TOTAL_BYTES = 1 * 1024 * 1024;
+var UNTRACKED_STAT_ONLY_THRESHOLD = 100;
+function prioritizeDirtyStatusPaths(statusPorcelainZ, maxStatFiles = MAX_DIRTY_STAT_FILES) {
+  const tokens = statusPorcelainZ.split("\0");
+  const trackedPaths = [];
+  const untrackedPaths = [];
+  const seen = /* @__PURE__ */ new Set();
+  let workingTreeTotal = 0;
+  let trackedCount = 0;
+  let untrackedCount = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    const entry = tokens[i];
+    if (!entry || entry.length < 4) continue;
+    const x = entry[0];
+    const y = entry[1];
+    const relPath = entry.slice(3);
+    const isUntracked = x === "?" && y === "?";
+    workingTreeTotal += 1;
+    if (isUntracked) untrackedCount += 1;
+    else trackedCount += 1;
+    if (relPath && !seen.has(relPath)) {
+      seen.add(relPath);
+      if (isUntracked) {
+        if (untrackedPaths.length < maxStatFiles) untrackedPaths.push(relPath);
+      } else {
+        if (trackedPaths.length < maxStatFiles) trackedPaths.push(relPath);
+      }
+    }
+    if ((x === "R" || y === "R" || x === "C" || y === "C") && i + 1 < tokens.length) {
+      i += 1;
+    }
+  }
+  const entries = [];
+  for (const p2 of trackedPaths) {
+    if (entries.length >= maxStatFiles) break;
+    entries.push({ path: p2, tracked: true });
+  }
+  for (const p2 of untrackedPaths) {
+    if (entries.length >= maxStatFiles) break;
+    entries.push({ path: p2, tracked: false });
+  }
+  return { workingTreeTotal, trackedCount, untrackedCount, entries };
+}
 var IGNORED_WORKTREE_DIRS = /* @__PURE__ */ new Set([
   ".git",
   "node_modules",
@@ -41193,35 +41315,19 @@ async function computeRepoVersion(repoRoot, precomputed) {
   }
   const branch = branchRes.code === 0 ? branchRes.stdout.trim() || "HEAD" : "HEAD";
   const refsHash = sha256Short2(refsRes.stdout);
-  const tokens = statusRes.stdout.split("\0");
-  const dirtyPaths = [];
-  const seenDirty = /* @__PURE__ */ new Set();
-  let workingTreeTotal = 0;
-  for (let i = 0; i < tokens.length; i++) {
-    const entry = tokens[i];
-    if (!entry || entry.length < 4) continue;
-    const x = entry[0];
-    const y = entry[1];
-    const relPath = entry.slice(3);
-    workingTreeTotal += 1;
-    if (relPath && !seenDirty.has(relPath) && dirtyPaths.length < MAX_DIRTY_STAT_FILES) {
-      seenDirty.add(relPath);
-      dirtyPaths.push(relPath);
-    }
-    if ((x === "R" || y === "R" || x === "C" || y === "C") && i + 1 < tokens.length) {
-      i += 1;
-    }
-  }
+  const { workingTreeTotal, untrackedCount, entries: prioritizedDirty } = prioritizeDirtyStatusPaths(statusRes.stdout, MAX_DIRTY_STAT_FILES);
+  const skipUntrackedContentHash = untrackedCount > UNTRACKED_STAT_ONLY_THRESHOLD;
   const dirtyEntries = [];
   let hashedFiles = 0;
   let hashedBytes = 0;
-  for (const relPath of dirtyPaths) {
+  for (const { path: relPath, tracked } of prioritizedDirty) {
     const fullPath = path6.join(resolved, relPath);
     try {
       const st = await fsp3.lstat(fullPath);
       if (st.isFile()) {
         let stamp = `${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
-        if (st.size <= MAX_DIRTY_HASH_FILE_BYTES && hashedFiles < MAX_DIRTY_HASH_FILES && hashedBytes + st.size <= MAX_DIRTY_HASH_TOTAL_BYTES) {
+        const allowContentHash = tracked || !skipUntrackedContentHash;
+        if (allowContentHash && st.size <= MAX_DIRTY_HASH_FILE_BYTES && hashedFiles < MAX_DIRTY_HASH_FILES && hashedBytes + st.size <= MAX_DIRTY_HASH_TOTAL_BYTES) {
           try {
             const buf = await fsp3.readFile(fullPath);
             hashedFiles += 1;
@@ -42930,7 +43036,11 @@ var canvasWindowSchema = external_exports.object({
   anchorOid: external_exports.string().regex(/^[0-9a-fA-F]{7,64}$/, "Invalid anchor OID").optional(),
   branchTips: external_exports.number().int().min(0).max(20).optional(),
   mainCount: external_exports.number().int().min(8).max(80).optional(),
-  branchCommitDepth: external_exports.number().int().min(1).max(12).optional()
+  branchCommitDepth: external_exports.number().int().min(1).max(12).optional(),
+  since: external_exports.string().max(64).optional(),
+  until: external_exports.string().max(64).optional(),
+  author: external_exports.string().max(200).optional(),
+  filePath: external_exports.string().max(500).optional()
 }).strict();
 var localGraphOpInputSchema = {
   op: external_exports.enum(LOCAL_GRAPH_OP_NAMES),

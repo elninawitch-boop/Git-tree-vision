@@ -204,7 +204,11 @@ describe("Task 1.5 MCP Zod schemas", () => {
         anchorOid: SHA1,
         mainCount: 40,
         branchTips: 8,
-        branchCommitDepth: 6
+        branchCommitDepth: 6,
+        since: "1 month ago",
+        until: "2027-01-01",
+        author: "Alice",
+        filePath: "src/ui/canvas.ts"
       }).success,
       true
     );
@@ -212,7 +216,15 @@ describe("Task 1.5 MCP Zod schemas", () => {
       localSchema.safeParse({
         op: "canvas_data",
         repositoryId: "repo_1",
-        window: { mode: "window", anchorOid: SHA1.slice(0, 7), mainCount: 8, branchTips: 0, branchCommitDepth: 1 }
+        window: {
+          mode: "window",
+          anchorOid: SHA1.slice(0, 7),
+          mainCount: 8,
+          branchTips: 0,
+          branchCommitDepth: 1,
+          since: "3 months ago",
+          filePath: "src/core"
+        }
       }).success,
       true
     );
@@ -221,6 +233,10 @@ describe("Task 1.5 MCP Zod schemas", () => {
     assert.equal(canvasWindowSchema.safeParse({ branchTips: 21 }).success, false);
     assert.equal(canvasWindowSchema.safeParse({ branchCommitDepth: 13 }).success, false);
     assert.equal(canvasWindowSchema.safeParse({ anchorOid: "--bad" }).success, false);
+    assert.equal(canvasWindowSchema.safeParse({ since: "x".repeat(65) }).success, false);
+    assert.equal(canvasWindowSchema.safeParse({ until: "x".repeat(65) }).success, false);
+    assert.equal(canvasWindowSchema.safeParse({ author: "a".repeat(201) }).success, false);
+    assert.equal(canvasWindowSchema.safeParse({ filePath: "p".repeat(501) }).success, false);
     assert.equal(canvasWindowSchema.safeParse({ unknown: true }).success, false);
   });
 });

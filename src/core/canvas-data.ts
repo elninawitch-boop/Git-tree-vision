@@ -1,4 +1,14 @@
-import type { CanvasWindowMeta, CanvasWindowOptions, EngineContext } from "./types";
+import {
+  validateAuthorFilter,
+  validateDateSpec,
+  validateRepoRelativePath
+} from "./commit-search";
+import type {
+  CanvasLinearSegment,
+  CanvasWindowMeta,
+  CanvasWindowOptions,
+  EngineContext
+} from "./types";
 
 const ANCHOR_OID_RE = /^[0-9a-fA-F]{7,64}$/;
 const LOG_FORMAT = "--format=%H%x09%P%x09%an%x09%ae%x09%aI%x09%cI%x09%s";
@@ -76,6 +86,64 @@ function parseTagRefs(stdout: string): Array<{ name: string; sha: string }> {
     .filter((r) => r.name && r.sha);
 }
 
+export function detectCollapsibleLinearSegments(
+  commits: Array<{ oid: string; parents: string[]; hasHiddenAncestors?: boolean }>,
+  pinnedShas: ReadonlySet<string>,
+  minLength = 4
+): CanvasLinearSegment[] {
+  const byOid = new Map(commits.map((c) => [c.oid, c]));
+  const childCount = new Map<string, number>();
+  for (const c of commits) {
+    for (const p of c.parents) {
+      if (byOid.has(p)) {
+        childCount.set(p, (childCount.get(p) ?? 0) + 1);
+      }
+    }
+  }
+
+  const isCollapsible = (c: { oid: string; parents: string[]; hasHiddenAncestors?: boolean }): boolean => {
+    if (pinnedShas.has(c.oid)) return false;
+    if (c.parents.length !== 1) return false;
+    if (c.hasHiddenAncestors) return false;
+    if ((childCount.get(c.oid) ?? 0) !== 1) return false;
+    return byOid.has(c.parents[0]!);
+  };
+
+  const visited = new Set<string>();
+  const segments: CanvasLinearSegment[] = [];
+
+  for (const c of commits) {
+    if (visited.has(c.oid) || !isCollapsible(c)) continue;
+    // Start only at the newest node of a maximal collapsible run.
+    let hasCollapsibleChild = false;
+    for (const other of commits) {
+      if (other.parents.includes(c.oid) && isCollapsible(other)) {
+        hasCollapsibleChild = true;
+        break;
+      }
+    }
+    if (hasCollapsibleChild) continue;
+
+    const oids: string[] = [];
+    let cur: typeof c | undefined = c;
+    while (cur && !visited.has(cur.oid) && isCollapsible(cur)) {
+      visited.add(cur.oid);
+      oids.push(cur.oid);
+      cur = byOid.get(cur.parents[0]!);
+    }
+    if (oids.length >= minLength) {
+      segments.push({
+        headOid: oids[0]!,
+        tailOid: oids[oids.length - 1]!,
+        oids,
+        count: oids.length
+      });
+    }
+  }
+
+  return segments;
+}
+
 export async function buildLocalCanvasData(
   ctx: EngineContext,
   repoRoot: string,
@@ -92,6 +160,27 @@ export async function buildLocalCanvasData(
     20
   );
   const branchCommitDepth = clampInt(opts.branchCommitDepth ?? 6, 1, 12);
+
+  const since = opts.since ? validateDateSpec(opts.since, "起始时间") : "";
+  const until = opts.until ? validateDateSpec(opts.until, "截止时间") : "";
+  const author = opts.author ? validateAuthorFilter(opts.author) : "";
+  const filePath = opts.filePath ? validateRepoRelativePath(repoRoot, opts.filePath) : "";
+  const hasScopeFilter = Boolean(since || until || author || filePath);
+  const hasContentScopeFilter = Boolean(author || filePath);
+
+  const buildLogArgs = (extra: string[], revisions: string[]): string[] => {
+    const args: string[] = ["--no-optional-locks"];
+    if (filePath) args.push("--literal-pathspecs");
+    args.push("log", ...extra);
+    if (author) {
+      args.push("--regexp-ignore-case", "--fixed-strings", `--author=${author}`);
+    }
+    if (since) args.push(`--since=${since}`);
+    if (until) args.push(`--until=${until}`);
+    args.push(LOG_FORMAT, ...revisions, "--");
+    if (filePath) args.push(filePath);
+    return args;
+  };
 
   const inspection = await ctx.inspectLocalPath(repoRoot);
   if (!inspection.isGitRepo || !inspection.repoId) {
@@ -159,20 +248,35 @@ export async function buildLocalCanvasData(
   let spineCommits: RawCanvasCommit[] = [];
 
   if (spineAnchor) {
-    // Query 1: continuous first-parent spine from HEAD (or explicit anchorOid)
-    const spineRes = await ctx.runGit(
-      repoRoot,
-      [
-        "--no-optional-locks",
-        "log",
-        "--first-parent",
-        `--max-count=${mainCount}`,
-        LOG_FORMAT,
-        spineAnchor,
-        "--"
-      ],
-      { allowFailure: true }
-    );
+    // Query 1 + Query 2a in parallel: fetch continuous spine and unmerged refs together
+    // to eliminate an extra git subprocess round-trip on canvas load.
+    const [spineRes, unmergedRes] = await Promise.all([
+      ctx.runGit(
+        repoRoot,
+        buildLogArgs(
+          hasContentScopeFilter
+            ? ["--topo-order", `--max-count=${mainCount}`]
+            : ["--first-parent", `--max-count=${mainCount}`],
+          [spineAnchor]
+        ),
+        { allowFailure: true }
+      ),
+      branchTips > 0
+        ? ctx.runGit(
+            repoRoot,
+            [
+              "--no-optional-locks",
+              "for-each-ref",
+              "--no-merged",
+              spineAnchor,
+              "--format=%(refname:short)",
+              "refs/heads",
+              "refs/remotes"
+            ],
+            { allowFailure: true }
+          )
+        : Promise.resolve({ code: 0, stdout: "", stderr: "" })
+    ]);
     if (spineRes.code === 0) {
       spineCommits = parseLogCommits(spineRes.stdout);
       for (const c of spineCommits) {
@@ -183,7 +287,7 @@ export async function buildLocalCanvasData(
     // Query 1b: recover short merged side-branch arcs for in-window merge commits
     // so merged feature branches (e.g. `ui (add)`, `Intertaction`) remain visible as
     // separate lanes instead of being flattened out by `--first-parent` + `--no-merged`.
-    if (branchTips > 0 && spineCommits.length > 0) {
+    if (!hasContentScopeFilter && branchTips > 0 && spineCommits.length > 0) {
       const MAX_MERGED_ARCS = 6;
       const MAX_MERGED_SIDE_COMMITS = 24;
       const mergeSideQueries: Array<{ sideParent: string; firstParent: string }> = [];
@@ -208,17 +312,10 @@ export async function buildLocalCanvasData(
           mergeSideQueries.map(({ sideParent, firstParent }) =>
             ctx.runGit(
               repoRoot,
-              [
-                "--no-optional-locks",
-                "log",
-                "--topo-order",
-                `--max-count=${branchCommitDepth}`,
-                LOG_FORMAT,
-                sideParent,
-                "--not",
-                firstParent,
-                "--"
-              ],
+              buildLogArgs(
+                ["--topo-order", `--max-count=${branchCommitDepth}`],
+                [sideParent, "--not", firstParent]
+              ),
               { allowFailure: true }
             )
           )
@@ -237,21 +334,8 @@ export async function buildLocalCanvasData(
       }
     }
 
-    // Query 2: unique history segments for top K active unmerged branches
+    // Query 2b: unique history segments for top K active unmerged branches
     if (branchTips > 0) {
-      const unmergedRes = await ctx.runGit(
-        repoRoot,
-        [
-          "--no-optional-locks",
-          "for-each-ref",
-          "--no-merged",
-          spineAnchor,
-          "--format=%(refname:short)",
-          "refs/heads",
-          "refs/remotes"
-        ],
-        { allowFailure: true }
-      );
       const unmergedNames = new Set(
         unmergedRes.code === 0
           ? unmergedRes.stdout
@@ -302,17 +386,10 @@ export async function buildLocalCanvasData(
           selectedTips.map((tipSha) =>
             ctx.runGit(
               repoRoot,
-              [
-                "--no-optional-locks",
-                "log",
-                "--topo-order",
-                `--max-count=${branchCommitDepth}`,
-                LOG_FORMAT,
-                tipSha,
-                "--not",
-                spineAnchor,
-                "--"
-              ],
+              buildLogArgs(
+                ["--topo-order", `--max-count=${branchCommitDepth}`],
+                [tipSha, "--not", spineAnchor]
+              ),
               { allowFailure: true }
             )
           )
@@ -360,6 +437,14 @@ export async function buildLocalCanvasData(
     .sort((a, b) => Number(b.inWindow) - Number(a.inWindow) || a.name.localeCompare(b.name))
     .slice(0, 80);
 
+  const pinnedShas = new Set<string>();
+  if (inspection.headSha) pinnedShas.add(inspection.headSha);
+  for (const b of localRefs) pinnedShas.add(b.sha);
+  for (const r of remoteRefs) pinnedShas.add(r.sha);
+  for (const t of tagRefs) pinnedShas.add(t.sha);
+
+  const linearSegments = detectCollapsibleLinearSegments(commits, pinnedShas);
+
   const windowMeta: CanvasWindowMeta = {
     mode: "window",
     anchorOid: spineAnchor,
@@ -369,7 +454,18 @@ export async function buildLocalCanvasData(
     loadedCount: commits.length,
     totalLocalBranches: localBranches.length,
     outOfWindowLocalCount: localBranches.filter((b) => !b.inWindow).length,
-    outOfWindowRemoteCount: remoteBranches.filter((r) => !r.inWindow).length
+    outOfWindowRemoteCount: remoteBranches.filter((r) => !r.inWindow).length,
+    ...(hasScopeFilter
+      ? {
+          filters: {
+            ...(since ? { since } : {}),
+            ...(until ? { until } : {}),
+            ...(author ? { author } : {}),
+            ...(filePath ? { filePath } : {})
+          }
+        }
+      : {}),
+    linearSegments
   };
 
   const undoStack = ctx.getState().canvasUndoMap[inspection.repoId] ?? [];

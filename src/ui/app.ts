@@ -782,7 +782,14 @@ const commitSearchCtx = {
   openLocalRichDiffModal,
   openNewBranchModal,
   runLocalGitAction: (action: "checkout", opts: { target?: string }) =>
-    runLocalGitAction(action, opts)
+    runLocalGitAction(action, opts),
+  onLocateInCanvas: async (oid: string) => {
+    if (!localState?.isGitRepo || !localState?.repoId) return;
+    activeMode = "local";
+    localSubView = "canvas";
+    syncLayoutVisibility();
+    await localCanvas.locateCommit(transport, localState.repoId, localState.resolvedPath, oid);
+  }
 };
 btnCommitSearch.addEventListener("click", () => openCommitSearchModal(commitSearchCtx));
 btnWorktrees.addEventListener("click", () => {

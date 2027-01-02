@@ -109,7 +109,7 @@ async function main() {
     );
     const hashAfterLoad = await browser.evaluate("window.location.hash");
     assert.equal(hashAfterLoad, "", "Expected #token= hash to be stripped on connect");
-    console.log("PASS 1/11: page load, branch pills rendered, token stripped");
+    console.log("PASS 1/12: page load, branch pills rendered, token stripped");
 
     // 2. Click branch pill to checkout feat/demo.
     await browser.click('.wb-branch-pill[data-checkout-branch="feat/demo"]');
@@ -117,7 +117,7 @@ async function main() {
       '(() => { const a = document.querySelector("#branch-pills-strip .wb-branch-pill.active"); return a && a.textContent.includes("feat/demo"); })()',
       8_000
     );
-    console.log("PASS 2/11: branch pill checkout to feat/demo");
+    console.log("PASS 2/12: branch pill checkout to feat/demo");
 
     // 3. Switch to interactive canvas, wait for checkout SSE settle, drag main onto feat/demo, verify preview modal & SVG.
     await browser.click('[data-local-view="canvas"]');
@@ -158,7 +158,7 @@ async function main() {
       '(() => { const btn = document.querySelector("#modal-box [data-close-modal], #modal-box .wb-modal-close"); if (btn) btn.click(); else { const b = document.getElementById("modal-backdrop"); if (b) b.click(); } })()'
     );
     await browser.waitFor('document.getElementById("modal-backdrop").hidden === true', 5_000);
-    console.log("PASS 3/11: canvas drag-and-drop preview modal with animated SVG");
+    console.log("PASS 3/12: canvas drag-and-drop preview modal with animated SVG");
 
     // 4. Open Commit modal, confirm notes.txt & README.md appear, preview 2-hunk README.md Diff, and stage both hunks consecutively.
     await browser.click("#btn-git-commit");
@@ -187,11 +187,20 @@ async function main() {
     assert.equal(stagedReadmeDiff.includes("# E2E Repo (modified)"), true, "first hunk must be staged");
     assert.equal(stagedReadmeDiff.includes("Footer (modified)"), true, "second hunk must be staged");
     assert.equal(git(repoDir, ["diff", "--", "README.md"]).trim(), "", "no unstaged hunks should remain");
+    const descHintOverlap = await browser.evaluate(`(() => {
+      const desc = document.querySelector(".wb-commit-left #cm-desc")?.getBoundingClientRect();
+      const hint = document.querySelector(".wb-commit-left .wb-commit-hint")?.getBoundingClientRect();
+      return desc && hint ? { descBottom: desc.bottom, hintTop: hint.top } : null;
+    })()`);
+    assert.ok(
+      descHintOverlap && descHintOverlap.descBottom <= descHintOverlap.hintTop + 1,
+      `commit modal description overlaps hint: ${JSON.stringify(descHintOverlap)}`
+    );
     await browser.evaluate(
       'document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))'
     );
     await browser.waitFor('document.getElementById("modal-backdrop").hidden === true', 5_000);
-    console.log("PASS 4/11: commit modal lists notes.txt, previews 2-hunk README.md diff, stages both hunks consecutively, and closes on Esc");
+    console.log("PASS 4/12: commit modal lists notes.txt, previews 2-hunk README.md diff, stages both hunks consecutively, no desc/hint overlap, and closes on Esc");
 
     // 5. Toggle dark/light theme twice.
     const themeBefore = await browser.evaluate("document.documentElement.dataset.theme");
@@ -205,7 +214,7 @@ async function main() {
       `document.documentElement.dataset.theme === ${JSON.stringify(themeBefore)}`,
       4_000
     );
-    console.log(`PASS 5/11: theme toggle round-trip (${themeBefore})`);
+    console.log(`PASS 5/12: theme toggle round-trip (${themeBefore})`);
 
     // 6. SSE live auto-refresh on external git commit without manual refresh click.
     git(repoDir, ["commit", "--allow-empty", "-m", "e2e-external-commit"]);
@@ -213,7 +222,7 @@ async function main() {
       '(document.getElementById("local-canvas-host")?.textContent || document.body.textContent || "").includes("e2e-external-commit")',
       8_000
     );
-    console.log("PASS 6/11: SSE auto-refresh showed external commit");
+    console.log("PASS 6/12: SSE auto-refresh showed external commit");
 
     // 7. Open Worktree modal and confirm main worktree is listed.
     await browser.click("#btn-worktrees");
@@ -223,7 +232,7 @@ async function main() {
     );
     await browser.evaluate('(() => { const btn = document.querySelector("#wt-close"); if (btn) btn.click(); })()');
     await browser.waitFor('document.getElementById("modal-backdrop").hidden === true', 5_000);
-    console.log("PASS 7/11: worktree modal lists main worktree");
+    console.log("PASS 7/12: worktree modal lists main worktree");
 
     // 8. Open Commit Search modal and search for "demo".
     await browser.click("#btn-commit-search");
@@ -240,7 +249,7 @@ async function main() {
     );
     await browser.evaluate('(() => { const btn = document.querySelector("#cs-close"); if (btn) btn.click(); })()');
     await browser.waitFor('document.getElementById("modal-backdrop").hidden === true', 5_000);
-    console.log("PASS 8/11: commit search modal matched feat: add demo feature");
+    console.log("PASS 8/12: commit search modal matched feat: add demo feature");
 
     // 9. Canvas live quick filter highlights matching nodes and dims non-matching ones.
     await browser.waitFor('Boolean(document.querySelector("#ic-filter-input"))', 8_000);
@@ -258,7 +267,7 @@ async function main() {
       inp.value = "";
       inp.dispatchEvent(new Event("input", { bubbles: true }));
     })()`);
-    console.log("PASS 9/11: canvas quick filter highlighted match and dimmed others");
+    console.log("PASS 9/12: canvas quick filter highlighted match and dimmed others");
 
     // 10. Large-repo table view cursor pagination (1,050 commits, 5+ pages, 0 duplicate OIDs, refs intact).
     const repoLargeDir = path.join(tmpDir, "repo-large");
@@ -356,7 +365,7 @@ async function main() {
     assert.equal(finalStats.hasMain, true);
     assert.equal(finalStats.hasFeat, true);
     assert.equal(finalStats.hasTag, true);
-    console.log(`PASS 10/11: table view scrolled ${pagesLoaded} pages (1050 commits, 0 duplicate OIDs, refs intact)`);
+    console.log(`PASS 10/12: table view scrolled ${pagesLoaded} pages (1050 commits, 0 duplicate OIDs, refs intact)`);
 
     // 11. Interactive canvas minimap, bird's-eye overview, Alt box-zoom, viewport culling cap, and SSE drag protection.
     await browser.click('[data-local-view="canvas"]');
@@ -448,7 +457,43 @@ async function main() {
       '(document.getElementById("local-canvas-host")?.textContent || document.body.textContent || "").includes("e2e-sse-during-drag")',
       8_000
     );
-    console.log(`PASS 11/11: minimap, overview, Alt box-zoom, culling (${mountedCount} nodes), and SSE drag guard`);
+    console.log(`PASS 11/12: minimap, overview, Alt box-zoom, culling (${mountedCount} nodes), and SSE drag guard`);
+
+    // 12. Search -> Canvas locate (out-of-window commit #123) and canvas scope filter (filePath)
+    await browser.click("#btn-commit-search");
+    await browser.waitFor('Boolean(document.querySelector("#cs-text"))', 8_000);
+    await browser.evaluate(`(() => {
+      const inp = document.querySelector("#cs-text");
+      inp.value = "large main commit #123";
+      inp.dispatchEvent(new Event("input", { bubbles: true }));
+      document.querySelector("#cs-run-btn")?.click();
+    })()`);
+    await browser.waitFor(
+      '(document.querySelector("#cs-results")?.textContent || "").includes("large main commit #123") && Boolean(document.querySelector("#cs-results [data-cs-locate]"))',
+      8_000
+    );
+    await browser.click("#cs-results [data-cs-locate]");
+    await browser.waitFor(
+      'document.getElementById("modal-backdrop").hidden === true && Boolean(document.getElementById("ic-reset-window-btn")) && Boolean(document.querySelector(".ic-node-anchor.is-selected")) && (document.getElementById("ic-overlay")?.textContent || "").includes("large main commit #123")',
+      10_000
+    );
+
+    await browser.click("#ic-reset-window-btn");
+    await browser.waitFor('!document.getElementById("ic-reset-window-btn")', 8_000);
+
+    await browser.click("#ic-scope-filter-btn");
+    await browser.waitFor('Boolean(document.getElementById("sf-file"))', 5_000);
+    await browser.evaluate(`(() => {
+      document.getElementById("sf-file").value = "f-0.txt";
+      document.getElementById("sf-apply")?.click();
+    })()`);
+    await browser.waitFor(
+      'Boolean(document.getElementById("ic-scope-banner")) && (document.getElementById("ic-scope-banner")?.textContent || "").includes("f-0.txt")',
+      8_000
+    );
+    await browser.click("#ic-scope-clear");
+    await browser.waitFor('!document.getElementById("ic-scope-banner")', 8_000);
+    console.log("PASS 12/12: search->canvas locate re-anchored & highlighted commit #123; path scope filter applied & cleared");
 
     console.log(`E2E SMOKE PASSED in ${((Date.now() - startedAt) / 1000).toFixed(2)}s`);
   } finally {

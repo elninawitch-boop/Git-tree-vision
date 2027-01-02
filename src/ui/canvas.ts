@@ -25,7 +25,9 @@ import {
 import {
   cubicPath,
   renderCanvasShellHtml,
-  renderOutOfWindowBranchesModalHtml
+  renderOutOfWindowBranchesModalHtml,
+  renderScopeFilterModalHtml,
+  type CanvasScopeFilter
 } from "./canvas-render";
 import {
   createCanvasViewportPool,
@@ -97,6 +99,9 @@ export class InteractiveGitCanvas {
   private hoverTargetOid: string | null = null;
   private pendingData: CanvasData | null = null;
   private filterMatchOids: Set<string> | null = null;
+  private scopeFilter: CanvasScopeFilter = {};
+  private locateFlashOid: string | null = null;
+  private locateFlashTimer: ReturnType<typeof setTimeout> | null = null;
   private cameraAnimRaf: number | null = null;
   private viewportPool: CanvasViewportPool | null = null;
   private overviewCtrl: CanvasOverviewController | null = null;
@@ -205,6 +210,54 @@ export class InteractiveGitCanvas {
     this.cameraAnimRaf = requestAnimationFrame(step);
   }
 
+  private hasScopeFilter(): boolean {
+    const sf = this.scopeFilter;
+    return Boolean(sf.since || sf.until || sf.author || sf.filePath);
+  }
+
+  private getWindowFilterOptions(): Partial<CanvasWindowOptions> {
+    const sf = this.scopeFilter;
+    return {
+      ...(sf.since ? { since: sf.since } : {}),
+      ...(sf.until ? { until: sf.until } : {}),
+      ...(sf.author ? { author: sf.author } : {}),
+      ...(sf.filePath ? { filePath: sf.filePath } : {})
+    };
+  }
+
+  private triggerLocateFlash(oid: string): void {
+    this.locateFlashOid = oid;
+    if (this.locateFlashTimer) clearTimeout(this.locateFlashTimer);
+    this.viewportPool?.updateSelectionVisuals();
+    this.locateFlashTimer = setTimeout(() => {
+      this.locateFlashTimer = null;
+      if (this.locateFlashOid === oid) {
+        this.locateFlashOid = null;
+        this.viewportPool?.updateSelectionVisuals();
+      }
+    }, 1500);
+  }
+
+  private async applyScopeFilter(nextScope: CanvasScopeFilter): Promise<void> {
+    const cleaned: CanvasScopeFilter = {
+      ...(nextScope.since?.trim() ? { since: nextScope.since.trim() } : {}),
+      ...(nextScope.until?.trim() ? { until: nextScope.until.trim() } : {}),
+      ...(nextScope.author?.trim() ? { author: nextScope.author.trim() } : {}),
+      ...(nextScope.filePath?.trim() ? { filePath: nextScope.filePath.trim() } : {})
+    };
+    this.scopeFilter = cleaned;
+    if (!this.lastTransport || !this.lastRepoId) return;
+    try {
+      await this.loadFromTransport(this.lastTransport, this.lastRepoId, this.lastRepoPath, {
+        mode: "window",
+        ...cleaned
+      });
+      this.focusHead();
+    } catch (err: any) {
+      this.callbacks.onShowToast(err?.message || String(err), true);
+    }
+  }
+
   public setData(data: CanvasData): void {
     if (this.isDragging()) {
       this.pendingData = data;
@@ -217,6 +270,8 @@ export class InteractiveGitCanvas {
       this.selectedOid = null;
       this.pairSource = null;
       this.filterMatchOids = null;
+      this.scopeFilter = {};
+      this.locateFlashOid = null;
     } else if (this.pairSource) {
       const missingSha = !data.commits.some((c) => c.oid === this.pairSource!.sha);
       if (missingSha) {
@@ -236,14 +291,22 @@ export class InteractiveGitCanvas {
     this.lastTransport = transport;
     this.lastRepoId = repositoryId;
     this.lastRepoPath = repoPath;
+    const windowPayload =
+      typeof options === "number"
+        ? undefined
+        : options
+          ? options
+          : this.hasScopeFilter()
+            ? { mode: "window" as const, ...this.getWindowFilterOptions() }
+            : undefined;
     const res = await transport.invoke<{ data: CanvasData }>("app_local_graph_op", {
       op: "canvas_data",
       repositoryId,
       ...(repoPath ? { repoPath } : {}),
       ...(typeof options === "number"
         ? { limit: options }
-        : options
-          ? { window: options }
+        : windowPayload
+          ? { window: windowPayload }
           : {})
     });
     this.setData(res.data);
@@ -263,7 +326,8 @@ export class InteractiveGitCanvas {
           mode: "window",
           anchorOid,
           mainCount: 30,
-          branchTips: 0
+          branchTips: 0,
+          ...this.getWindowFilterOptions()
         }
       });
       if (!this.data) return;
@@ -294,6 +358,8 @@ export class InteractiveGitCanvas {
   public async reanchorAt(anchorOid: string, label?: string): Promise<void> {
     if (!this.lastTransport || !this.lastRepoId || this.windowLoading) return;
     this.windowLoading = true;
+    this.overviewMode = false;
+    this.scopeFilter = {};
     try {
       const res = await this.lastTransport.invoke<{ data: CanvasData }>("app_local_graph_op", {
         op: "canvas_data",
@@ -308,7 +374,22 @@ export class InteractiveGitCanvas {
       });
       this.selectedOid = anchorOid;
       this.setData(res.data);
-      this.focusCommit(anchorOid, "smooth");
+      const node = this.lastLayout?.nodeMap.get(anchorOid);
+      if (node) {
+        this.callbacks.onSelectCommit(node.commit);
+        const vp = this.container.querySelector<HTMLElement>("#ic-viewport");
+        if (vp) {
+          const targetZ = Math.max(1.0, this.zoom);
+          const vw = vp.clientWidth || 800;
+          const vh = vp.clientHeight || 500;
+          this.animateCameraTo(
+            targetZ,
+            Math.max(0, node.x * targetZ - vw * 0.5),
+            Math.max(0, node.y * targetZ - vh * 0.5)
+          );
+        }
+      }
+      this.triggerLocateFlash(anchorOid);
       this.callbacks.onShowToast(
         label ? `已定位到分支 ${label}` : `已定位到提交 ${shortSha(anchorOid)}`
       );
@@ -317,6 +398,48 @@ export class InteractiveGitCanvas {
     } finally {
       this.windowLoading = false;
     }
+  }
+
+  public async locateCommit(
+    transport: Pick<Transport, "invoke">,
+    repositoryId: string,
+    repoPath: string | undefined,
+    anchorOid: string,
+    label?: string
+  ): Promise<void> {
+    this.lastTransport = transport;
+    this.lastRepoId = repositoryId;
+    this.lastRepoPath = repoPath;
+    this.overviewMode = false;
+
+    const alreadyLoaded =
+      !this.hasScopeFilter() &&
+      this.data?.repoId === repositoryId &&
+      Boolean(this.lastLayout?.nodeMap.has(anchorOid));
+
+    if (alreadyLoaded && this.lastLayout) {
+      const node = this.lastLayout.nodeMap.get(anchorOid)!;
+      this.selectedOid = anchorOid;
+      this.callbacks.onSelectCommit(node.commit);
+      const vp = this.container.querySelector<HTMLElement>("#ic-viewport");
+      if (vp) {
+        const targetZ = Math.max(1.0, this.zoom);
+        const vw = vp.clientWidth || 800;
+        const vh = vp.clientHeight || 500;
+        this.animateCameraTo(
+          targetZ,
+          Math.max(0, node.x * targetZ - vw * 0.5),
+          Math.max(0, node.y * targetZ - vh * 0.5)
+        );
+      }
+      this.triggerLocateFlash(anchorOid);
+      this.callbacks.onShowToast(
+        label ? `已定位到 ${label}` : `已定位到提交 ${shortSha(anchorOid)}`
+      );
+      return;
+    }
+
+    await this.reanchorAt(anchorOid, label);
   }
 
   public async resetToHeadWindow(): Promise<void> {
@@ -416,7 +539,7 @@ export class InteractiveGitCanvas {
     const layout = layoutCanvasGraph(data);
     this.lastLayout = layout;
 
-    if (layout.nodes.length === 0) {
+    if (layout.nodes.length === 0 && !this.hasScopeFilter()) {
       this.container.innerHTML = `
         <div class="ic-empty">
           <div style="font-weight:600;margin-bottom:6px;">当前仓库还没有提交记录</div>
@@ -438,8 +561,29 @@ export class InteractiveGitCanvas {
       canAskAiConflict: !this.callbacks.canAskAiConflict || this.callbacks.canAskAiConflict(),
       filterQuery: this.filterQuery,
       overviewMode: this.overviewMode,
-      minimapOpen: this.minimapOpen
+      minimapOpen: this.minimapOpen,
+      scopeFilter: this.scopeFilter
     });
+
+    if (layout.nodes.length === 0) {
+      const vp = this.container.querySelector<HTMLElement>("#ic-viewport");
+      if (vp) {
+        vp.innerHTML = `
+          <div class="ic-empty">
+            <div style="font-weight:600;margin-bottom:6px;">当前范围过滤下没有匹配的提交</div>
+            <div style="color:var(--wb-muted);margin-bottom:10px;">可调整时间粒度或清除过滤条件查看完整窗口。</div>
+            <button type="button" class="wb-btn wb-btn-secondary wb-btn-xs spring-btn" id="ic-empty-clear-scope">清除范围过滤</button>
+          </div>`;
+        vp.querySelector("#ic-empty-clear-scope")?.addEventListener("click", () => {
+          void this.applyScopeFilter({});
+        });
+      }
+      this.bindScopeControls();
+      this.container.querySelector("#ic-filter-deep")?.addEventListener("click", () => {
+        this.callbacks.onOpenCommitSearch?.(this.filterQuery.trim());
+      });
+      return;
+    }
 
     const viewport = this.container.querySelector<HTMLElement>("#ic-viewport")!;
     if (!prevViewport) {
@@ -491,7 +635,8 @@ export class InteractiveGitCanvas {
       getPinnedOids,
       getActiveDragOid: () => this.activeDragOid,
       getFilterMatchOids: () => this.filterMatchOids,
-      getHoverTargetOid: () => this.hoverTargetOid
+      getHoverTargetOid: () => this.hoverTargetOid,
+      getLocateFlashOid: () => this.locateFlashOid
     });
     this.viewportPool = viewportPool;
 
@@ -550,7 +695,8 @@ export class InteractiveGitCanvas {
       this.filterMatchOids = result ? result.matchedOids : null;
       if (filterCount) {
         if (result) {
-          filterCount.textContent = `${result.matchedOids.size}/${result.totalCommits}`;
+          filterCount.textContent = `${result.matchedOids.size}/${result.totalCommits} (窗口内)`;
+          filterCount.title = "仅匹配当前已加载窗口，全库匹配请点「全库搜」";
           filterCount.hidden = false;
         } else {
           filterCount.hidden = true;
@@ -566,6 +712,7 @@ export class InteractiveGitCanvas {
     this.container.querySelector("#ic-filter-deep")?.addEventListener("click", () => {
       this.callbacks.onOpenCommitSearch?.(this.filterQuery.trim());
     });
+    this.bindScopeControls();
     applyCanvasFilter();
 
     // Synchronously mount visible nodes/edges on frame 0 and draw minimap/overview
@@ -1454,6 +1601,53 @@ export class InteractiveGitCanvas {
       }
     });
     observer.observe(this.container, { childList: true });
+  }
+
+  private bindScopeControls(): void {
+    const timeSelect = this.container.querySelector<HTMLSelectElement>("#ic-scope-time");
+    timeSelect?.addEventListener("change", () => {
+      const since = timeSelect.value.trim();
+      void this.applyScopeFilter({
+        ...this.scopeFilter,
+        since: since || undefined
+      });
+    });
+
+    this.container.querySelector("#ic-scope-clear")?.addEventListener("click", () => {
+      triggerForceFeedback("press");
+      void this.applyScopeFilter({});
+    });
+
+    this.container.querySelector("#ic-scope-filter-btn")?.addEventListener("click", () => {
+      triggerForceFeedback("press");
+      this.callbacks.onOpenModal(renderScopeFilterModalHtml(this.scopeFilter), (modalEl, close) => {
+        const fileEl = modalEl.querySelector<HTMLInputElement>("#sf-file")!;
+        const authorEl = modalEl.querySelector<HTMLInputElement>("#sf-author")!;
+        const sinceEl = modalEl.querySelector<HTMLInputElement>("#sf-since")!;
+        const untilEl = modalEl.querySelector<HTMLInputElement>("#sf-until")!;
+        modalEl.querySelector("#sf-close")?.addEventListener("click", close);
+        modalEl.querySelector("#sf-cancel")?.addEventListener("click", close);
+        modalEl.querySelectorAll<HTMLButtonElement>("[data-sf-preset]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            sinceEl.value = btn.dataset.sfPreset || "";
+          });
+        });
+        modalEl.querySelector("#sf-clear")?.addEventListener("click", () => {
+          close();
+          void this.applyScopeFilter({});
+        });
+        modalEl.querySelector("#sf-apply")?.addEventListener("click", () => {
+          const next: CanvasScopeFilter = {
+            filePath: fileEl.value.trim() || undefined,
+            author: authorEl.value.trim() || undefined,
+            since: sinceEl.value.trim() || undefined,
+            until: untilEl.value.trim() || undefined
+          };
+          close();
+          void this.applyScopeFilter(next);
+        });
+      });
+    });
   }
 
   private openActionPreviewModal(config: CanvasPreviewConfig): void {

@@ -279,6 +279,13 @@ export interface WorkbenchBundle {
   [key: string]: unknown;
 }
 
+export interface CanvasLinearSegment {
+  headOid: string;
+  tailOid: string;
+  oids: string[];
+  count: number;
+}
+
 export interface CanvasWindowOptions {
   mode?: "window" | "legacy";
   anchorOid?: string;
@@ -286,6 +293,10 @@ export interface CanvasWindowOptions {
   mainCount?: number;
   branchCommitDepth?: number;
   limit?: number;
+  since?: string;
+  until?: string;
+  author?: string;
+  filePath?: string;
 }
 
 export interface CanvasWindowMeta {
@@ -298,6 +309,13 @@ export interface CanvasWindowMeta {
   totalLocalBranches: number;
   outOfWindowLocalCount: number;
   outOfWindowRemoteCount: number;
+  filters?: {
+    since?: string;
+    until?: string;
+    author?: string;
+    filePath?: string;
+  };
+  linearSegments?: CanvasLinearSegment[];
 }
 
 export interface LocalGraphOpArgs {

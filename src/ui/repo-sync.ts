@@ -15,6 +15,13 @@ export interface RepoAutoSyncController {
   quietRefresh: () => void;
 }
 
+export const POLL_BACKOFF_SCHEDULE_MS = [2500, 2500, 2500, 5000, 5000, 8000] as const;
+
+export function computeNextPollIntervalMs(unchangedStreak: number): number {
+  const idx = Math.max(0, Math.min(POLL_BACKOFF_SCHEDULE_MS.length - 1, Math.floor(unchangedStreak)));
+  return POLL_BACKOFF_SCHEDULE_MS[idx]!;
+}
+
 function normalizeRepoPathForCompare(p?: string): string {
   if (!p) return "";
   const trimmed = p.replace(/[\\/]+$/, "");
@@ -29,8 +36,11 @@ export function createRepoAutoSyncController(opts: RepoAutoSyncOptions): RepoAut
   let refreshInFlight = false;
   let refreshPending = false;
   let refreshPendingTimer: number | null = null;
+  let pollBackoffTimer: number | null = null;
+  let pollUnchangedStreak = 0;
   let repoSyncCleanup: (() => void) | null = null;
   let windowListenersAttached = false;
+  let resetPollBackoffFn: (() => void) | null = null;
 
   function scheduleTrailingRefresh(delayMs: number): void {
     if (refreshPendingTimer !== null) return;
@@ -118,6 +128,7 @@ export function createRepoAutoSyncController(opts: RepoAutoSyncOptions): RepoAut
   }
 
   function quietRefresh(): void {
+    resetPollBackoffFn?.();
     refreshLocalFromChange({ coalesceIfThrottled: false });
   }
 
@@ -127,6 +138,11 @@ export function createRepoAutoSyncController(opts: RepoAutoSyncOptions): RepoAut
   };
 
   function stop(): void {
+    resetPollBackoffFn = null;
+    if (pollBackoffTimer !== null) {
+      window.clearTimeout(pollBackoffTimer);
+      pollBackoffTimer = null;
+    }
     if (repoSyncCleanup) {
       repoSyncCleanup();
       repoSyncCleanup = null;
@@ -171,9 +187,32 @@ export function createRepoAutoSyncController(opts: RepoAutoSyncOptions): RepoAut
       return;
     }
 
-    // MCP App / VS Code fallback: lightweight version polling paused while tab is hidden.
+    // MCP App / VS Code fallback: lightweight version polling with idle backoff (2.5s -> 5s -> 8s cap).
     let polling = false;
-    const timer = window.setInterval(() => {
+    let active = true;
+    pollUnchangedStreak = 0;
+
+    const scheduleNextPoll = () => {
+      if (!active) return;
+      if (pollBackoffTimer !== null) {
+        window.clearTimeout(pollBackoffTimer);
+      }
+      const delayMs = computeNextPollIntervalMs(pollUnchangedStreak);
+      pollBackoffTimer = window.setTimeout(() => {
+        pollBackoffTimer = null;
+        void runPollTick();
+      }, delayMs);
+    };
+
+    resetPollBackoffFn = () => {
+      pollUnchangedStreak = 0;
+      if (active && !polling) {
+        scheduleNextPoll();
+      }
+    };
+
+    const runPollTick = async () => {
+      if (!active) return;
       const localState = getLocalState();
       if (
         polling ||
@@ -182,36 +221,49 @@ export function createRepoAutoSyncController(opts: RepoAutoSyncOptions): RepoAut
         !localState?.isGitRepo ||
         !localState?.resolvedPath
       ) {
+        scheduleNextPoll();
         return;
       }
       polling = true;
-      void transport
-        .invoke("app_poll_state", { path: localState.resolvedPath })
-        .then((res) => {
-          if (!res?.isGitRepo || !res.version) return;
-          if (!lastKnownRepoVersion) {
-            lastKnownRepoVersion = res.version;
-            return;
-          }
-          if (res.version !== lastKnownRepoVersion) {
-            lastKnownRepoVersion = res.version;
-            refreshLocalFromChange({ coalesceIfThrottled: true });
-          }
-        })
-        .catch(() => {
-          // ignore transient poll failures
-        })
-        .finally(() => {
-          polling = false;
-        });
-    }, 2500);
+      try {
+        const res = await transport.invoke("app_poll_state", { path: localState.resolvedPath });
+        if (!res?.isGitRepo || !res.version) {
+          pollUnchangedStreak += 1;
+          return;
+        }
+        if (!lastKnownRepoVersion) {
+          lastKnownRepoVersion = res.version;
+          pollUnchangedStreak = 0;
+          return;
+        }
+        if (res.version !== lastKnownRepoVersion) {
+          lastKnownRepoVersion = res.version;
+          pollUnchangedStreak = 0;
+          refreshLocalFromChange({ coalesceIfThrottled: true });
+        } else {
+          pollUnchangedStreak += 1;
+        }
+      } catch {
+        pollUnchangedStreak += 1;
+      } finally {
+        polling = false;
+        scheduleNextPoll();
+      }
+    };
+
+    scheduleNextPoll();
 
     repoSyncCleanup = () => {
+      active = false;
+      resetPollBackoffFn = null;
       if (refreshPendingTimer !== null) {
         window.clearTimeout(refreshPendingTimer);
         refreshPendingTimer = null;
       }
-      window.clearInterval(timer);
+      if (pollBackoffTimer !== null) {
+        window.clearTimeout(pollBackoffTimer);
+        pollBackoffTimer = null;
+      }
     };
   }
 
@@ -219,6 +271,9 @@ export function createRepoAutoSyncController(opts: RepoAutoSyncOptions): RepoAut
     start,
     stop,
     setLastKnownVersion: (version: string) => {
+      if (version && version !== lastKnownRepoVersion) {
+        pollUnchangedStreak = 0;
+      }
       lastKnownRepoVersion = version;
     },
     quietRefresh

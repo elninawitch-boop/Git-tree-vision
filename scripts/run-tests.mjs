@@ -150,6 +150,17 @@ try {
 
   await esbuild.build({
     absWorkingDir: rootDir,
+    entryPoints: [path.join(rootDir, "src", "ui", "repo-sync.ts")],
+    bundle: true,
+    platform: "node",
+    target: "node22",
+    format: "esm",
+    outfile: path.join(tmpDir, "repo-sync.mjs"),
+    logLevel: "warning"
+  });
+
+  await esbuild.build({
+    absWorkingDir: rootDir,
     entryPoints: [path.join(rootDir, "src", "ui", "tactile.ts")],
     bundle: true,
     platform: "node",
@@ -186,7 +197,8 @@ try {
       "test/concurrency-merge.test.mjs",
       "test/canvas-window.test.mjs",
       "test/canvas-viewport.test.mjs",
-      "test/history-pagination.test.mjs"
+      "test/history-pagination.test.mjs",
+      "test/large-repo-benchmark.test.mjs"
     ],
     {
       cwd: rootDir,

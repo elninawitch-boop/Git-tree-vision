@@ -55,7 +55,11 @@ export const canvasWindowSchema = z
     anchorOid: z.string().regex(/^[0-9a-fA-F]{7,64}$/, "Invalid anchor OID").optional(),
     branchTips: z.number().int().min(0).max(20).optional(),
     mainCount: z.number().int().min(8).max(80).optional(),
-    branchCommitDepth: z.number().int().min(1).max(12).optional()
+    branchCommitDepth: z.number().int().min(1).max(12).optional(),
+    since: z.string().max(64).optional(),
+    until: z.string().max(64).optional(),
+    author: z.string().max(200).optional(),
+    filePath: z.string().max(500).optional()
   })
   .strict();
 
