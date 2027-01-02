@@ -2,6 +2,35 @@
 
 All notable changes to **Git Tree Vision** are documented in this file.
 
+## [1.3.0] - 2027-01-02
+
+Large-repository smart windowing, topological frontier cursor pagination, 2D viewport culling & DOM pooling, collapsible corner minimap, bird's-eye overview with `Alt` box-zoom, scope filters, Search-to-Canvas locate, and large-repo Watcher/polling synergy.
+
+### Added
+
+- **Smart Commit Windowing & Boundary Anchors** (`src/core/canvas-data.ts`, `src/ui/canvas-layout.ts`, `src/ui/canvas.ts`): `--first-parent` continuous spine (`mainCount` default `40`, range `8–80`) paired with short merged side-branch arc recovery (capped at 6 merges / 24 side commits) and ranked active unmerged side branches; left-edge `⋯` ancestor expansion handle with OID-deduplicated merge (`mergeCanvasWindowData`); full-ref `inWindow` annotations with a `窗口外分支` modal and `回到 HEAD 窗口` reset; collapsible `windowMeta.linearSegments` metadata prepared for future branch folding.
+- **Topological Frontier Cursor Pagination & Incremental Table Layout** (`vendor/web-git-graph/node/src/backend.ts`, `vendor/web-git-graph/web/src/layout.ts`, `vendor/web-git-graph/web/src/web-component.ts`): replaced offset/`--skip` pagination with v2 base64url topological frontier cursors (`{ v: 2, r, a, f?, sid? }`, resilient across concurrent commits and engine restarts); added `O(pageSize)` `appendGitGraphLayout()` and 64-row `#segmentBuckets` canvas rendering.
+- **2D Viewport Culling, DOM/SVG Pooling, Corner Minimap, Bird's-Eye Overview & `Alt` Box-Zoom** (`src/ui/canvas-viewport.ts`, `src/ui/canvas-overview.ts`, `src/ui/canvas.ts`): pooled `.ic-node-anchor` & SVG `.ic-edge` recycling with `requestAnimationFrame`-throttled culling (strict `< 300` mounted node cap) and pinned dragging/selected/pair-source/hover-target nodes; responsive collapsible corner minimap with clamped viewport frame; full bird's-eye overview mode (`🗺 鸟瞰总览`); `Alt + Drag` repeated sub-region box-zoom (both on detail canvas and inside minimap viewport box), `Alt + Click` zoom, `Alt/Ctrl + Wheel` cursor-anchored zoom, and clickable `100%` zoom reset; SSE refresh deferral during drags, gestures, and camera animations.
+- **Canvas Scope Filters & Search → Canvas Locate** (`src/core/canvas-data.ts`, `src/ui/commit-search-modal.ts`, `src/ui/canvas.ts`): safe `--since` / `--until` / `--author` / `-- <path>` scope filters with toolbar time-granularity selector, scope modal, and one-click clear banner (`--literal-pathspecs`, `--topo-order` fallback for author/path); every Commit Search result now includes a **Locate in Canvas (`在画布中定位`)** button that closes the modal, switches to the canvas, re-anchors out-of-window commits onto lane 0, centers smoothly, and flashes a pulse highlight.
+
+### Performance & Benchmarks
+
+- **Iterative DAG layout & precomputed remote lookup** (`src/ui/canvas-layout.ts`): replaced recursive DFS with an explicit iterative stack and precomputed remote branch suffix lookup before sorting — **50,000-commit linear layout in ~193ms** (0 stack overflow, 0 collisions) and **5,000-commit random multi-branch DAG layout in ~44ms**.
+- **Large-repo windowing & pagination benchmarks** (`test/large-repo-benchmark.test.mjs`, `test/history-pagination.test.mjs`):
+  - **5,050-commit multi-branch/merge/tag repo**: **52** first-screen commits (≤ 100), 5 consecutive ancestor expansions and 5 consecutive cursor history pages with **0 duplicate OIDs** and intact branch/tag refs.
+  - **50,000-commit linear chain**: **40** first-screen commits (≤ 100), 5 consecutive ancestor expansions and 5 consecutive cursor history pages with **0 duplicate OIDs**.
+  - **2,000+ row incremental table layout**: **0.46ms–1.42ms** per appended page.
+- **Large-repo Watcher & polling synergy** (`src/core/repo-watcher.ts`, `src/ui/repo-sync.ts`): `computeRepoVersion` prioritizes tracked modified files ahead of large untracked trees, falls back to fast `size+mtimeMs` stat stamps when untracked count exceeds 100 or files exceed 64KB (1MB total cap), and MCP `app_poll_state` polling applies idle backoff (`2.5s → 5s → 8s` cap).
+
+### Refactored & Fixed
+
+- Split `src/core/git-actions.ts` (`< 1000` lines) into `src/core/actions/*`, `data-dir.ts`, and `state-io.ts`, and slimmed `src/ui/modals.ts` (`< 500` lines) & `src/ui/app.ts` (`< 1000` lines) by extracting `commit-modal.ts`, `repo-sync.ts`, `graph-context-menu.ts`, and `remote-view.ts`.
+- Restored the original branch after temporary switches on non-current `merge`/`rebase`/`cherry_pick` completion or non-conflict errors; fixed narrow-window Commit modal Description/hint overlap; tightened `commitBusy` and `hunkActionBusy` duplicate-submit guards; parallelized `unmerged` ref fetching with the spine query.
+
+### Distribution Note
+
+Prebuilt `dist/app.html`, `dist/server.mjs`, and `dist/cli.mjs` are committed with pure LF line endings for direct Antigravity plugin installation (`docs/install.md`) and standalone `npm run web` usage, verified reproducible on CI via `git diff --exit-code -- dist`.
+
 ## [1.2.0] - 2026-12-29
 
 Working-tree file Diff & hunk-level staging, Git Worktree manager, repository commit search & canvas live quick filter, per-repository concurrency serialization, and automatic CI E2E.

@@ -13,9 +13,9 @@ Interactive Git branch graph, drag-and-drop Merge/Rebase preview canvas, Commit/
 ## What it does
 
 - **Interactive Git canvas (`交互画布`)**
-  - Left-to-right DAG layout of recent commits, local branches, remote tracking pointers, and uncommitted worktree state.
-  - Drag a branch sticky note, `HEAD`, or commit node onto another target to preview Merge, Rebase, Cherry-pick, or branch-pointer moves before running Git.
-  - Adaptive 4-edge auto-scrolling while dragging near or past the viewport border.
+  - Smart large-repo commit windowing (`--first-parent` spine + merged side-branch arcs + active unmerged branches) with left-edge `⋯` ancestor expansion, `窗口外分支` modal, `回到 HEAD 窗口` reset, and time/author/path scope filters (`--since`, `--until`, `--author`, `-- <path>`).
+  - 2D viewport culling & DOM/SVG pooling (`< 300` mounted nodes cap), collapsible corner minimap, full bird's-eye overview mode (`🗺 鸟瞰总览`), `Alt+Drag` repeated sub-region box-zoom (both on the detail canvas and inside the minimap viewport box), `Alt+Click` zoom, `Alt/Ctrl+Wheel` cursor-anchored zoom, and clickable `100%` zoom reset.
+  - Drag a branch sticky note, `HEAD`, or commit node onto another target to preview Merge, Rebase, Cherry-pick, or branch-pointer moves before running Git, with adaptive 4-edge auto-scrolling and SSE refresh deferral while dragging or animating.
   - `Shift+Click` (or the `双选操作` toolbar toggle) pairs two branches or commits across wide graphs without dragging.
   - Persistent undo stack (`撤销`) for canvas branch operations and an in-progress conflict bar for `--abort` / `--continue`, plus an AI conflict action that sends a structured conflict summary message to the host chat rather than modifying files directly.
 - **Commit, hunk staging, Push, and terminal launch**
@@ -26,11 +26,11 @@ Interactive Git branch graph, drag-and-drop Merge/Rebase preview canvas, Commit/
 ![Visual Commit and Push modal workflow](./assets/demo-commit-push.gif)
 
 - **History graph, branch picker, Worktrees, search, auto-refresh, and remote GitHub views**
-  - `<web-git-graph>` commit swimlane table with lane-colored description dots (`.lane-dot`), peeled annotated tags, branch filter, commit details drawer, and context menus for checkout, branch creation/deletion, Rich Diff, and attaching commit context to chat.
+  - `<web-git-graph>` commit swimlane table with v2 topological frontier cursor pagination, `O(pageSize)` incremental layout, lane-colored description dots (`.lane-dot`), peeled annotated tags, branch filter, commit details drawer, and context menus for checkout, branch creation/deletion, Rich Diff, and attaching commit context to chat.
   - Compact searchable branch picker automatically replaces wide pill strips when a repository has more than 6 local branches, supporting `↑`/`↓`/`Enter`/`Esc` keyboard navigation, recent branch history, slashed-branch leaf highlighting, and remote branch filtering.
   - **Git Worktree manager (`Worktree`)**: list active/prunable worktrees, create linked worktrees (`-b` new branch, existing branch, or detached HEAD), switch into any worktree in one click, safely remove linked worktrees, and run `git worktree prune`.
-  - **Commit search & canvas quick filter**: open `🔍 筛选` (`Ctrl+Shift+F`) to filter full repository history by keyword/SHA, author, relative file path, and branch/tag scope; or type in the interactive canvas filter box to highlight matching commits and dim unrelated nodes in real time.
-  - Live auto-refresh across both modes: a debounced `.git` and bounded working-tree watcher (`src/core/repo-watcher.ts`) hashes dirty-file metadata and content changes to push authenticated SSE events (`GET /api/events`) in standalone mode, or serves lightweight `app_poll_state` polling in MCP mode.
+  - **Commit search & canvas locate**: open `🔍 筛选` (`Ctrl+Shift+F`) to filter full repository history by keyword/SHA, author, relative file path, and branch/tag scope, and click **Locate in Canvas (`在画布中定位`)** to jump straight to any commit (even outside the current window); or type in the interactive canvas quick filter box to highlight in-window matches.
+  - Live auto-refresh across both modes: a debounced `.git` and bounded working-tree watcher (`src/core/repo-watcher.ts`) prioritizes tracked dirty files and falls back to fast stat stamps on large untracked trees, pushing authenticated SSE events (`GET /api/events`) in standalone mode or serving idle-backoff `app_poll_state` polling (`2.5s → 5s → 8s`) in MCP mode.
   - Switch between pure black (`#000000`) and pure white (`#ffffff`) themes, with optional under-damped spring press feedback and click sound (`力反馈` / `静音`).
   - Remote GitHub tab combines a swimlane graph, paginated commit feed, and line-numbered Hunk Diff viewer (`Base...Head` or single commit).
 
@@ -42,14 +42,15 @@ The core engine has zero dependency on MCP or IDE APIs:
 
 ```text
 src/core/git-actions.ts     Platform-agnostic GitWorkbenchEngine (JSON in, JSON out) + EngineContext seam
-src/core/*                  Focused core modules (repo-inspect, repo-watcher, repo-lock, worktree-diff, worktree-ops, commit-search, canvas-data, token-store, github-client, types)
+src/core/actions/*          Domain-split mutation handlers (branch, merge/rebase, commit/hunk, worktree, sync/stash)
+src/core/*                  Core modules (repo-inspect, repo-watcher, repo-lock, worktree-diff, worktree-ops, commit-search, canvas-data, data-dir, state-io, token-store, github-client, types)
 src/mcp-schemas.ts          Shared strict Zod schemas (zero z.any()) used by both MCP and HTTP servers
 src/server.ts               Thin Antigravity MCP adapter (8 registered tools, incl. app_poll_state)
 src/server-http.ts          Hardened localhost HTTP workbench server & authenticated SSE (/api/rpc, /api/events)
 src/cli.ts                  Standalone CLI launcher (`npm run web` -> dist/cli.mjs)
 src/ui/transport.ts         Host Transport interface (MCP App, VS Code Webview, HTTP RPC)
-src/ui/app.ts & ui/*        Workbench shell, modals, worktree-diff-ui, worktree-modal, commit-search-modal, branch-picker, graph-providers, tactile Shadow DOM contract
-src/ui/canvas*.ts           Interactive DAG canvas, lane layout, live quick filter, edge auto-scroll, SVG preview modals
+src/ui/app.ts & ui/*        Workbench shell, commit-modal, repo-sync, graph-context-menu, remote-view, worktree-diff-ui, worktree-modal, commit-search-modal, branch-picker, graph-providers, tactile Shadow DOM contract
+src/ui/canvas*.ts           Interactive DAG canvas, lane layout, viewport culling & DOM pooling, minimap/overview & Alt box-zoom, live quick filter, edge auto-scroll, SVG preview modals
 ```
 
 Core and UI modules (`src/core/*` and `src/ui/*`) call `transport.invoke(...)` and stay strictly decoupled from MCP/Zod (enforced by `test/security-ui.test.mjs`). `dist/cli.mjs` (`npm run web` / `node dist/cli.mjs`) runs the standalone local HTTP server via `HttpStandaloneTransport`; `VsCodeWebviewTransport` is a prepared adapter without a VS Code extension host in this repository yet.
@@ -71,7 +72,7 @@ Core and UI modules (`src/core/*` and `src/ui/*`) call `transport.invoke(...)` a
 > ```
 > See [docs/install.md](./docs/install.md) for full instructions, updating, uninstalling, and troubleshooting. You can review it before asking an AI assistant to follow it.
 
-Prebuilt `dist/server.mjs` and `dist/app.html` are included in the repository. To build them from source instead, run `npm ci && npm run build`.
+Prebuilt `dist/server.mjs`, `dist/app.html`, and `dist/cli.mjs` are included in the repository. On Windows you can simply double-click **`一键安装.bat`** (runs `scripts/install.ps1`). To build from source instead, run `npm ci && npm run build`.
 
 1. Copy or clone this repository into the Antigravity plugins directory:
    - **Windows**: `%USERPROFILE%\.gemini\config\plugins\git-graph`

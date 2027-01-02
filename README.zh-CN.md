@@ -13,9 +13,9 @@
 ## 功能
 
 - **交互画布（`交互画布`）**
-  - 按时间从左到右排列最近提交、本地分支便利贴、远程跟踪指针与未提交工作区节点。
-  - 将分支便利贴、`HEAD` 或提交圆点拖到目标上，先在弹窗里看 Merge、Rebase、Cherry-pick 或移动指针的示意图，确认后再执行 Git 命令。
-  - 拖拽贴近或越过画布四边时自动平滑滚屏，实时更新虚线连线与磁吸高亮。
+  - 大仓库智能窗口化（`--first-parent` 连续主干 + 合并侧支短弧线回收 + 活跃未合并分支），支持左缘 `⋯` 展开更早历史、`窗口外分支` 弹窗、`回到 HEAD 窗口` 以及时间/作者/路径范围过滤（`--since`、`--until`、`--author`、`-- <path>`）。
+  - 2D 视口裁剪与 DOM/SVG 池化（挂载节点上限 `< 300`）、右下角可折叠迷你缩略图、全画布鸟瞰总览（`🗺 鸟瞰总览`）、`Alt+拖拽` 反复框选子区域放大（细节画布与缩略图蓝框内均可用）、`Alt+点击` / `Alt/Ctrl+滚轮` 锚点缩放及点击百分比一键回 `100%`。
+  - 将分支便利贴、`HEAD` 或提交圆点拖到目标上，先看 Merge/Rebase/Cherry-pick/移动指针示意图再执行；拖拽贴近四边自动滚屏，拖拽或缩放动画期间自动暂存后台 SSE 刷新避免打断。
   - 支持 `Shift+点击` 或工具栏「`双选操作`」跨屏配对两个分支/提交，不用长距离拖拽。
   - 提供画布操作撤销栈（`撤销`）与冲突状态条（`--abort` / `--continue`）；其中 AI 协助按钮仅向宿主对话发送结构化的冲突摘要消息，不会直接修改文件。
 - **可视化 Commit、按块暂存、Push 与直开终端**
@@ -26,11 +26,11 @@
 ![可视化 Commit 与 Push 流程演示](./assets/demo-commit-push.gif)
 
 - **历史列表、分支选择器、Worktree、搜索、自动刷新与远程 GitHub**
-  - `<web-git-graph>` 泳道提交表内置泳道色圆点（`.lane-dot`）与附注标签剥离（Annotated Tag 直指目标 Commit），支持分支筛选、提交详情、右键菜单（检出、新建/删除分支、Rich Diff、附加提交上下文给对话）。
+  - `<web-git-graph>` 泳道提交表采用 v2 拓扑前沿游标分页与 `O(pageSize)` 增量布局，内置泳道色圆点（`.lane-dot`）与附注标签剥离（Annotated Tag 直指目标 Commit），支持分支筛选、提交详情、右键菜单（检出、新建/删除分支、Rich Diff、附加提交上下文给对话）。
   - 本地分支超过 6 个时自动切换为紧凑可搜索分支选择器，支持 `↑`/`↓`/`Enter`/`Esc` 键盘导航、最近分支记录、斜杠分支末段高亮，并合并远程分支检索。
   - **Git Worktree 管理（`Worktree`）**：查看所有工作树与数量角标，创建新分支（`-b`）、已有分支或游离 HEAD 工作树，一键切换打开，安全移除（保护主工作区与当前工作区）及 `prune` 清理失效记录。
-  - **提交搜索与画布快筛**：点击「`🔍 筛选`」或按 `Ctrl+Shift+F` 按关键字/SHA、作者、相对路径与分支范围搜索全库提交；交互画布工具栏亦内置实时筛选框，高亮命中节点并淡化无关提交。
-  - 双模式实时自动刷新：`src/core/repo-watcher.ts` 对 `.git` 与受限范围的工作区文件变更做防抖监听，并混入脏文件元数据与内容短哈希，在独立网页版通过鉴权 SSE（`GET /api/events`）实时推送，在宿主模式下通过轻量 `app_poll_state` 轮询同步。
+  - **提交搜索与画布定位**：点击「`🔍 筛选`」或按 `Ctrl+Shift+F` 按关键字/SHA、作者、相对路径与分支范围搜索全库提交，每行可点 **「在画布中定位」** 一键切回画布并开窗居中高亮（窗口外提交亦可定位）；画布工具栏内置实时快筛框高亮当前窗口内命中节点。
+  - 双模式实时自动刷新：`src/core/repo-watcher.ts` 优先为已跟踪修改文件计算内容哈希、对大规模未跟踪目录/大文件回退快 stat 指纹，在独立网页版通过鉴权 SSE（`GET /api/events`）实时推送，在宿主模式下通过带空闲退避（`2.5s → 5s → 8s`）的轻量 `app_poll_state` 轮询同步。
   - 纯黑（`#000000`）与纯白（`#ffffff`）双主题一键切换，自带欠阻尼弹簧按压动效与低频触感反馈（`力反馈` / `静音`）。
   - 远程 GitHub 视图整合泳道分支树、分页提交卡片流与带行号 Hunk Diff（单提交或 `Base...Head` 对比）。
 
@@ -42,14 +42,15 @@
 
 ```text
 src/core/git-actions.ts     平台无关的 GitWorkbenchEngine（输入 JSON，输出 JSON）与 EngineContext 接缝
-src/core/*                  核心拆分模块（repo-inspect、repo-watcher、repo-lock、worktree-diff、worktree-ops、commit-search、canvas-data、token-store、github-client、types）
+src/core/actions/*          按领域拆分的变更动作处理器（branch、merge/rebase、commit/hunk、worktree、sync/stash）
+src/core/*                  核心模块（repo-inspect、repo-watcher、repo-lock、worktree-diff、worktree-ops、commit-search、canvas-data、data-dir、state-io、token-store、github-client、types）
 src/mcp-schemas.ts          共享严格 Zod Schema（零 z.any()），同时供 MCP 与 HTTP 服务端复用
 src/server.ts               超薄 Antigravity MCP 适配层（注册 8 个工具，含 app_poll_state）
 src/server-http.ts          加固本机 HTTP 工作台服务端与鉴权 SSE（/api/rpc、/api/events）
 src/cli.ts                  独立网页版 CLI 入口（`npm run web` -> dist/cli.mjs）
 src/ui/transport.ts         前端 Transport 抽象层（MCP App / VS Code Webview / HTTP RPC）
-src/ui/app.ts 与 ui/*       工作台壳、弹窗、worktree-diff-ui、worktree-modal、commit-search-modal、分支选择器、图谱数据适配与 Shadow DOM 契约守卫（tactile.ts）
-src/ui/canvas*.ts           交互画布、泳道布局、实时快筛、四向靠边自动滚屏、SVG 动画预演弹窗
+src/ui/app.ts 与 ui/*       工作台壳、commit-modal、repo-sync、graph-context-menu、remote-view、worktree-diff-ui、worktree-modal、commit-search-modal、分支选择器、图谱数据适配与 Shadow DOM 契约守卫（tactile.ts）
+src/ui/canvas*.ts           交互画布、泳道布局、2D 视口裁剪与池化、缩略图/鸟瞰总览与 Alt 框选放大、实时快筛、四向靠边自动滚屏、SVG 动画预演弹窗
 ```
 
 `src/core/*` 与 `src/ui/*` 仅通过 `transport.invoke(...)` 通信，完全不导入 `@modelcontextprotocol/` 或 `zod`（由 `test/security-ui.test.mjs` 守卫）。`dist/cli.mjs`（`npm run web` / `node dist/cli.mjs`）已内置基于 `HttpStandaloneTransport` 的独立本地 HTTP 服务；`VsCodeWebviewTransport` 为预留适配器（本仓库暂未包含 VS Code 扩展宿主）。
@@ -71,7 +72,7 @@ src/ui/canvas*.ts           交互画布、泳道布局、实时快筛、四向�
 > ```
 > 完整安装、更新、卸载与排查步骤见 [docs/install.md](./docs/install.md#中文)。让 AI 助手执行前，建议先自行审阅该文档。
 
-仓库已包含构建产物 `dist/server.mjs` 与 `dist/app.html`，可直接安装；如需从源码自行构建，可运行 `npm ci && npm run build`。
+仓库已包含构建产物 `dist/server.mjs`、`dist/app.html` 与 `dist/cli.mjs`，Windows 下直接双击根目录 **`一键安装.bat`**（调用 `scripts/install.ps1`）即可完成安装与同步；如需从源码自行构建，可运行 `npm ci && npm run build`。
 
 1. 将本仓库克隆或复制到全局插件目录：
    - **Windows**：`%USERPROFILE%\.gemini\config\plugins\git-graph`

@@ -104,7 +104,7 @@ Optional: remove saved recent paths and GitHub token under `%USERPROFILE%\.gemin
 ### Troubleshooting
 
 - **Plugin does not appear in Antigravity**: check that `%USERPROFILE%\.gemini\config\plugins\git-graph` is a real directory (not a junction created by `mklink /J`) and contains `plugin.json`, `mcp_config.json`, `dist/server.mjs`, and `dist/app.html`.
-- **Blank panel or stale UI after updating**: copy both `dist/app.html` and `dist/server.mjs`, then restart Antigravity so the MCP server reloads.
+- **Blank panel or stale UI after updating**: copy both `dist/app.html` and `dist/server.mjs`, then toggle **Git Graph** off and back on in **Plugins Manager** (or restart Antigravity) so the running `server.mjs` MCP process reloads to match the updated UI schema.
 - **GitHub API 403 / rate limit**: open the **Remote GitHub** tab and add a GitHub Personal Access Token (60 requests/hour without a token, 5,000/hour with one).
 - **`git push` fails with auth error**: Git commands run non-interactively (`GIT_TERMINAL_PROMPT=0`). Click **`>_ 终端`** to sign in via your system terminal once, or configure a GitHub token with `repo` permission in the remote tab.
 
@@ -210,6 +210,6 @@ node dist/cli.mjs [仓库路径] [--no-open]
 ### 常见问题排查
 
 - **插件列表里找不到 Git Graph**：检查 `%USERPROFILE%\.gemini\config\plugins\git-graph` 是否为真实目录（不能是 `mklink /J` 创建的联接），以及目录内是否包含 `plugin.json`、`mcp_config.json`、`dist/server.mjs`、`dist/app.html`。
-- **更新后页面空白或还是旧界面**：确保 `dist/app.html` 与 `dist/server.mjs` 都已同步覆盖，并重启 Antigravity 以重新加载 MCP 服务端。
+- **更新后页面空白、旧界面或报 `Invalid option ... at op`**：确保 `dist/app.html` 与 `dist/server.mjs` 都已同步覆盖到插件目录，并在 **Plugins Manager（插件管理）** 中把 **Git Graph** 关闭再重新开启（或重启 Antigravity），让后台常驻的 `server.mjs` 进程重新加载以匹配新版前端。
 - **远程 GitHub 报 403 / 速率上限**：在「远程 GitHub」页点击 `Token` 填入只读 PAT（匿名 60 次/小时，配置后 5000 次/小时）。
 - **点击 Push 提示认证失败**：后端以非交互模式运行（`GIT_TERMINAL_PROMPT=0`），可点「`>_ 终端`」在系统终端手动执行一次 `git push` 完成登录，或在远程页配置具备 `repo` 权限的 Token。

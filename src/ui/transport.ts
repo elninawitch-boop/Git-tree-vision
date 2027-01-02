@@ -61,7 +61,7 @@ function injectCustomFontsCss(cssText?: string): void {
  */
 export class McpAppTransport implements Transport {
   readonly kind: WorkbenchHostKind = "mcp-app";
-  private readonly app = new App({ name: "Git Graph", version: "1.2.0" }, {});
+  private readonly app = new App({ name: "Git Graph", version: "1.3.0" }, {});
 
   async connect(callbacks: TransportConnectCallbacks): Promise<TransportConnectResult> {
     this.app.ontoolresult = (result) => {
