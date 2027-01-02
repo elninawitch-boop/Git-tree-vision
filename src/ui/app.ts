@@ -106,6 +106,7 @@ let activeRemoteSlug = "GIS-Info/web-git-graph";
 
 let selectedCommit: GitGraphCommit | null = null;
 let canSendMessage = false;
+let canSampleLlm = false;
 let canUpdateContext = false;
 let canOpenHostFile = false;
 
@@ -628,6 +629,8 @@ const {
   getLocalState: () => localState,
   getCurrentLocalRepoId: () => currentLocalRepoId,
   getActiveMode: () => activeMode,
+  getCanSendMessage: () => canSendMessage,
+  getCanSampleLlm: () => canSampleLlm,
   showToast,
   closeModal,
   selectLocalPath,
@@ -910,6 +913,9 @@ function hydrateBundle(bundle: any): void {
   if (bundle.initialBase) diffBaseInput.value = bundle.initialBase;
   if (bundle.initialHead) diffHeadInput.value = bundle.initialHead;
 
+  if (typeof bundle.hostCanSample === "boolean") {
+    canSampleLlm = bundle.hostCanSample;
+  }
   activeMode = bundle.activeMode === "remote" ? "remote" : "local";
   if (bundle.local) {
     renderLocalState(bundle.local, activeMode === "local");

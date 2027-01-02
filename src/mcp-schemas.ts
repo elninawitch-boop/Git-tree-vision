@@ -63,6 +63,23 @@ export const canvasWindowSchema = z
   })
   .strict();
 
+export const aiDiffOptionsSchema = z
+  .object({
+    scope: z.enum(["staged", "selected", "all"]).optional(),
+    files: z.array(z.string().min(1).max(1000)).max(500).optional(),
+    excludePatterns: z.array(z.string().min(1).max(200)).max(50).optional(),
+    maxFiles: z.number().int().min(1).max(60).optional(),
+    maxFileBytes: z.number().int().min(1024).max(40_000).optional(),
+    maxTotalBytes: z.number().int().min(4096).max(120_000).optional()
+  })
+  .strict();
+
+export const aiGenerateDraftInputSchema = {
+  repositoryId: z.string().min(1),
+  repoPath: z.string().optional(),
+  aiDiff: aiDiffOptionsSchema.optional()
+};
+
 export const localGraphOpInputSchema = {
   op: z.enum(LOCAL_GRAPH_OP_NAMES),
   repositoryId: z.string().min(1),
@@ -76,7 +93,8 @@ export const localGraphOpInputSchema = {
   limit: z.number().int().min(1).max(200).optional(),
   window: canvasWindowSchema.optional(),
   diffMode: z.enum(["unstaged", "staged", "untracked"]).optional(),
-  filter: commitSearchFilterSchema.optional()
+  filter: commitSearchFilterSchema.optional(),
+  aiDiff: aiDiffOptionsSchema.optional()
 };
 
 export const gitActionInputSchema = {

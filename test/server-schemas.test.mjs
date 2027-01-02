@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 
 import {
+  aiDiffOptionsSchema,
+  aiGenerateDraftInputSchema,
   canvasWindowSchema,
   commitSearchFilterSchema,
   gitActionInputSchema,
@@ -238,5 +240,44 @@ describe("Task 1.5 MCP Zod schemas", () => {
     assert.equal(canvasWindowSchema.safeParse({ author: "a".repeat(201) }).success, false);
     assert.equal(canvasWindowSchema.safeParse({ filePath: "p".repeat(501) }).success, false);
     assert.equal(canvasWindowSchema.safeParse({ unknown: true }).success, false);
+  });
+
+  it("validates AI diff preview and draft generation schemas strictly", () => {
+    const genSchema = z.object(aiGenerateDraftInputSchema);
+    assert.equal(
+      aiDiffOptionsSchema.safeParse({
+        scope: "staged",
+        files: ["src/core/ai-diff.ts"],
+        excludePatterns: ["docs/private/", "*.local.json"],
+        maxFiles: 60,
+        maxFileBytes: 40_000,
+        maxTotalBytes: 120_000
+      }).success,
+      true
+    );
+    assert.equal(
+      localSchema.safeParse({
+        op: "ai_diff_preview",
+        repositoryId: "repo_1",
+        aiDiff: { scope: "all", maxFiles: 10 }
+      }).success,
+      true
+    );
+    assert.equal(
+      genSchema.safeParse({
+        repositoryId: "repo_1",
+        repoPath: "E:/repo",
+        aiDiff: { scope: "staged" }
+      }).success,
+      true
+    );
+    assert.equal(aiDiffOptionsSchema.safeParse({ maxFiles: 61 }).success, false);
+    assert.equal(aiDiffOptionsSchema.safeParse({ maxFiles: 0 }).success, false);
+    assert.equal(aiDiffOptionsSchema.safeParse({ maxFileBytes: 500 }).success, false);
+    assert.equal(aiDiffOptionsSchema.safeParse({ maxFileBytes: 40_001 }).success, false);
+    assert.equal(aiDiffOptionsSchema.safeParse({ maxTotalBytes: 1000 }).success, false);
+    assert.equal(aiDiffOptionsSchema.safeParse({ scope: "invalid" }).success, false);
+    assert.equal(aiDiffOptionsSchema.safeParse({ extra: true }).success, false);
+    assert.equal(genSchema.safeParse({ repositoryId: "" }).success, false);
   });
 });

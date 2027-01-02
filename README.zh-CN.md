@@ -20,6 +20,7 @@
   - 提供画布操作撤销栈（`撤销`）与冲突状态条（`--abort` / `--continue`）；其中 AI 协助按钮仅向宿主对话发送结构化的冲突摘要消息，不会直接修改文件。
 - **可视化 Commit、按块暂存、Push 与直开终端**
   - 双栏提交弹窗通过 `git status --porcelain=v1 -z -uall` 列出修改、新增、删除、重命名与未跟踪文件（支持中文文件名），右侧实时预览未暂存 / 已暂存 / 未跟踪文件 Diff，支持按块「`+ 暂存此块` / `− 取消暂存`」（带 `diffHash` 与块头一致性校验）、整文件快捷暂存、**「仅提交已暂存」**（`stagedOnly`）、Summary/Description 及 `Ctrl+Enter` 提交。
+  - **可选 AI Diff 风险摘要与 Commit 草稿（`✨ AI 草稿`）**：默认关闭，仅在手动点击后打开预检面板；发送前展示仓库、范围、文件清单、体积与「已截断」提示；内置敏感路径黑名单（`.env`、`*.pem`、`*.key`、`*credentials*`、`*secret*`、`.npmrc`、SSH 私钥等）与自定义排除规则，敏感文件内容绝不进入 Prompt；优先走宿主 MCP `sampling/createMessage`（`app_ai_generate_draft`），次选宿主对话发送（`sendMessage`），独立网页版提供「复制脱敏 Prompt」与回复粘贴解析回填；**仅回填草稿框，绝不自动提交**。
   - `Push` 按钮提示领先提交数（`Push ↑N`）或首次推送（`Push (首次)`）；无上游分支时自动带 `-u`；工作区有未提交改动时给出提醒；HTTPS GitHub 推送遇认证失败时可临时用已保存 Token 注入请求头重试（不写入 `.git/config`）。
   - 点击「`>_ 终端`」直接唤起系统终端并定位到当前工作区（Windows 优先 `wt.exe` 启动 PowerShell，macOS 启动 Terminal，Linux 自动匹配常见终端）。
 

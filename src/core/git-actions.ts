@@ -10,6 +10,13 @@ import {
   dispatchMutatingAction,
   type MutatingGitActionArgs
 } from "./actions";
+import {
+  AI_COMMIT_SYSTEM_PROMPT,
+  collectWorktreeAiDiffPackage,
+  matchSensitiveFilePath,
+  parseAiCommitDraftResponse,
+  parseExcludePatterns
+} from "./ai-diff";
 import { buildLocalCanvasData } from "./canvas-data";
 import {
   buildCommitSearchGitArgs,
@@ -62,6 +69,13 @@ import {
   GIT_ACTION_NAMES,
   LOCAL_GRAPH_OP_NAMES,
   REMOTE_GITHUB_OP_NAMES,
+  type AiCommitDraft,
+  type AiDiffExcludedFile,
+  type AiDiffIncludedFile,
+  type AiDiffPackage,
+  type AiDiffPreviewOptions,
+  type AiDiffScope,
+  type AiLocalRiskSignal,
   type CanvasUndoEntry,
   type CanvasWindowMeta,
   type CanvasWindowOptions,
@@ -107,6 +121,7 @@ import {
 } from "./worktree-ops";
 
 export {
+  AI_COMMIT_SYSTEM_PROMPT,
   DEFAULT_REMOTES,
   GIT_ACTION_NAMES,
   LOCAL_GRAPH_OP_NAMES,
@@ -114,17 +129,28 @@ export {
   buildCommitSearchGitArgs,
   buildSingleHunkPatch,
   buildTerminalLaunch,
+  collectWorktreeAiDiffPackage,
   configureGitProcessEnv,
   getSharedDataDirLocatorPath,
   isEphemeralDataDir,
+  matchSensitiveFilePath,
   normalizeGitHubSlug,
+  parseAiCommitDraftResponse,
   parseCommitSearchOutput,
   parseDataDir,
+  parseExcludePatterns,
   parseExplicitDataDir,
   parseUnifiedDiffHunks,
   parseWorktreeListPorcelain,
   recordSharedDataDir,
   runGit,
+  type AiCommitDraft,
+  type AiDiffExcludedFile,
+  type AiDiffIncludedFile,
+  type AiDiffPackage,
+  type AiDiffPreviewOptions,
+  type AiDiffScope,
+  type AiLocalRiskSignal,
   type CanvasUndoEntry,
   type CanvasWindowMeta,
   type CanvasWindowOptions,
@@ -616,6 +642,23 @@ export class GitWorkbenchEngine {
     return buildWorkingTreeStatus(this.ctx, repoRoot);
   }
 
+  async prepareAiDiffPackage(args: {
+    repositoryId: string;
+    repoPath?: string;
+    aiDiff?: AiDiffPreviewOptions;
+  }): Promise<AiDiffPackage> {
+    if (!this.state.repoIdMap[args.repositoryId] && args.repoPath?.trim()) {
+      const inspected = await this.inspectLocalPath(args.repoPath.trim());
+      if (inspected.repoId) {
+        this.state.repoIdMap[args.repositoryId] = inspected.resolvedPath;
+        this.saveState();
+      }
+    }
+    const repoPath = this.state.repoIdMap[args.repositoryId] || args.repoPath?.trim();
+    if (!repoPath) throw new Error("未注册的本地仓库 ID");
+    return collectWorktreeAiDiffPackage(repoPath, args.aiDiff, runGit);
+  }
+
   async localGraphOp(args: LocalGraphOpArgs): Promise<{ data: unknown }> {
     if (!this.state.repoIdMap[args.repositoryId] && args.repoPath?.trim()) {
       const inspected = await this.inspectLocalPath(args.repoPath.trim());
@@ -699,6 +742,10 @@ export class GitWorkbenchEngine {
         const repoPath = this.state.repoIdMap[args.repositoryId] || args.repoPath?.trim();
         if (!repoPath) throw new Error("未注册的本地仓库 ID");
         result = await searchLocalCommits(repoPath, args.filter || {}, runGit);
+        break;
+      }
+      case "ai_diff_preview": {
+        result = await this.prepareAiDiffPackage(args);
         break;
       }
     }

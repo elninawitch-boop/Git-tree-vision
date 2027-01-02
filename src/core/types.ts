@@ -15,7 +15,8 @@ export const LOCAL_GRAPH_OP_NAMES = [
   "status_files",
   "worktree_diff",
   "worktrees",
-  "search_commits"
+  "search_commits",
+  "ai_diff_preview"
 ] as const;
 
 export type LocalGraphOpName = (typeof LOCAL_GRAPH_OP_NAMES)[number];
@@ -182,6 +183,68 @@ export interface GitWorktreeItem {
   isCurrent: boolean;
 }
 
+export type AiDiffScope = "staged" | "selected" | "all";
+
+export interface AiDiffPreviewOptions {
+  scope?: AiDiffScope;
+  files?: string[];
+  excludePatterns?: string[];
+  maxFiles?: number;
+  maxFileBytes?: number;
+  maxTotalBytes?: number;
+}
+
+export interface AiDiffIncludedFile {
+  path: string;
+  origPath?: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  bytes: number;
+  binary: boolean;
+  truncated: boolean;
+}
+
+export interface AiDiffExcludedFile {
+  path: string;
+  reason: string;
+  kind: "sensitive" | "custom";
+}
+
+export interface AiLocalRiskSignal {
+  level: "info" | "warn" | "high";
+  code: string;
+  message: string;
+}
+
+export interface AiDiffPackage {
+  repoName: string;
+  branch: string;
+  scope: AiDiffScope;
+  includedFiles: AiDiffIncludedFile[];
+  excludedFiles: AiDiffExcludedFile[];
+  skippedOverflowCount: number;
+  totalCandidateFiles: number;
+  totalBytes: number;
+  truncated: boolean;
+  truncatedReasons: string[];
+  localRisks: AiLocalRiskSignal[];
+  prompt: string;
+  diffHash: string;
+  maxFiles: number;
+  maxFileBytes: number;
+  maxTotalBytes: number;
+}
+
+export interface AiCommitDraft {
+  riskLevel: "low" | "medium" | "high";
+  riskSummary: string[];
+  summary: string;
+  description: string;
+  rawText: string;
+  parsedJson: boolean;
+}
+
 export interface CommitSearchFilter {
   text?: string;
   author?: string;
@@ -271,6 +334,7 @@ export interface WorkbenchBundle {
   activeRemote: string;
   recentRemotes: string[];
   hasGithubToken: boolean;
+  hostCanSample?: boolean;
   initialRemoteSubView: "graph" | "commits" | "diff";
   initialRef?: string;
   initialBase?: string;
@@ -332,6 +396,7 @@ export interface LocalGraphOpArgs {
   window?: CanvasWindowOptions;
   diffMode?: "unstaged" | "staged" | "untracked";
   filter?: CommitSearchFilter;
+  aiDiff?: AiDiffPreviewOptions;
 }
 
 export interface GitActionArgs {

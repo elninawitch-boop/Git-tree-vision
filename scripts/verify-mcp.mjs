@@ -91,6 +91,15 @@ try {
   });
   if (richDiffRes.isError) throw new Error("Valid rich_diff call failed");
 
+  const aiPreviewRes = await client.callTool({
+    name: "app_local_graph_op",
+    arguments: { op: "ai_diff_preview", repositoryId: bundle.local.repoId, aiDiff: { scope: "all" } }
+  });
+  if (aiPreviewRes.isError) throw new Error("Valid ai_diff_preview call failed");
+  if (typeof aiPreviewRes.structuredContent?.data?.prompt !== "string") {
+    throw new Error("Expected ai_diff_preview to return prompt string");
+  }
+
   const expectRejected = async (label, args) => {
     try {
       const res = await client.callTool({ name: "app_local_graph_op", arguments: args });
@@ -115,6 +124,11 @@ try {
     op: "canvas_data",
     repositoryId: bundle.local.repoId,
     limit: 500
+  });
+  await expectRejected("aiDiff maxFiles out of bounds (99)", {
+    op: "ai_diff_preview",
+    repositoryId: bundle.local.repoId,
+    aiDiff: { maxFiles: 99 }
   });
 
   const switchRes = await client.callTool({

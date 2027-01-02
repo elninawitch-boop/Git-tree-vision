@@ -172,6 +172,28 @@ try {
 
   await esbuild.build({
     absWorkingDir: rootDir,
+    entryPoints: [path.join(rootDir, "src", "core", "ai-diff-parser.ts")],
+    bundle: true,
+    platform: "node",
+    target: "node22",
+    format: "esm",
+    outfile: path.join(tmpDir, "ai-diff-parser.mjs"),
+    logLevel: "warning"
+  });
+
+  await esbuild.build({
+    absWorkingDir: rootDir,
+    entryPoints: [path.join(rootDir, "src", "ui", "ai-draft-panel.ts")],
+    bundle: true,
+    platform: "node",
+    target: "node22",
+    format: "esm",
+    outfile: path.join(tmpDir, "ai-draft-panel.mjs"),
+    logLevel: "warning"
+  });
+
+  await esbuild.build({
+    absWorkingDir: rootDir,
     entryPoints: [path.join(wggRoot, "web", "src", "layout.ts")],
     bundle: true,
     platform: "node",
@@ -198,7 +220,8 @@ try {
       "test/canvas-window.test.mjs",
       "test/canvas-viewport.test.mjs",
       "test/history-pagination.test.mjs",
-      "test/large-repo-benchmark.test.mjs"
+      "test/large-repo-benchmark.test.mjs",
+      "test/ai-diff-draft.test.mjs"
     ],
     {
       cwd: rootDir,

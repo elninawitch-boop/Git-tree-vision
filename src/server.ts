@@ -13,13 +13,16 @@ import {
 import { z } from "zod";
 
 import {
+  AI_COMMIT_SYSTEM_PROMPT,
   configureGitProcessEnv,
   GitWorkbenchEngine,
+  parseAiCommitDraftResponse,
   parseDataDir,
   parseExplicitDataDir,
   recordSharedDataDir
 } from "./core/git-actions";
 import {
+  aiGenerateDraftInputSchema,
   gitActionInputSchema,
   localGraphOpInputSchema,
   remoteGitHubInputSchema
@@ -50,6 +53,8 @@ const server = new McpServer({
   name: "git-graph",
   version: "1.3.0"
 });
+
+const hostCanSample = (): boolean => Boolean(server.server.getClientCapabilities()?.sampling);
 
 const RESOURCE_UI_META = {
   ui: {
@@ -121,7 +126,7 @@ registerAppTool(
     }
   },
   async (args) => {
-    const bundle = await engine.getInitialBundle(args);
+    const bundle = { ...(await engine.getInitialBundle(args)), hostCanSample: hostCanSample() };
     return {
       content: [{ type: "text", text: engine.formatOpenSummary(bundle) }],
       structuredContent: bundle
@@ -149,7 +154,7 @@ registerAppTool(
     _meta: APP_ONLY_META
   },
   async (args) => {
-    const data = await engine.getInitialBundle({ path: args.path });
+    const data = { ...(await engine.getInitialBundle({ path: args.path })), hostCanSample: hostCanSample() };
     return {
       content: [{ type: "text", text: "ok" }],
       structuredContent: data
@@ -268,6 +273,69 @@ registerAppTool(
     return {
       content: [{ type: "text", text }],
       structuredContent: payload
+    };
+  }
+);
+
+registerAppTool(
+  server,
+  "app_ai_generate_draft",
+  {
+    title: "Generate AI Commit Draft",
+    description:
+      "Analyze privacy-filtered working tree diff via MCP sampling and return risk summary plus draft commit message. Never auto-commits.",
+    inputSchema: aiGenerateDraftInputSchema,
+    _meta: APP_ONLY_META
+  },
+  async (args) => {
+    if (!hostCanSample()) {
+      throw new Error("当前宿主未提供 MCP sampling 能力，请改用宿主对话发送或复制脱敏 Prompt。");
+    }
+    const pkg = await engine.prepareAiDiffPackage(args);
+    if (pkg.includedFiles.length === 0) {
+      throw new Error("没有可供 AI 分析的非敏感改动文件");
+    }
+    const result = await server.server.createMessage({
+      messages: [
+        {
+          role: "user",
+          content: { type: "text", text: pkg.prompt }
+        }
+      ],
+      systemPrompt: AI_COMMIT_SYSTEM_PROMPT,
+      maxTokens: 900
+    });
+    const rawContent = result.content;
+    const rawText = Array.isArray(rawContent)
+      ? rawContent
+          .map((block: { type?: string; text?: string }) =>
+            block?.type === "text" && typeof block.text === "string" ? block.text : ""
+          )
+          .filter(Boolean)
+          .join("\n")
+      : rawContent && typeof rawContent === "object" && "text" in rawContent && typeof rawContent.text === "string"
+        ? rawContent.text
+        : "";
+    const draft = parseAiCommitDraftResponse(rawText);
+    return {
+      content: [{ type: "text", text: "ok" }],
+      structuredContent: {
+        ok: true,
+        channel: "mcp-sampling",
+        model: result.model || "",
+        draft,
+        packageMeta: {
+          repoName: pkg.repoName,
+          branch: pkg.branch,
+          scope: pkg.scope,
+          includedCount: pkg.includedFiles.length,
+          excludedCount: pkg.excludedFiles.length,
+          totalBytes: pkg.totalBytes,
+          truncated: pkg.truncated,
+          truncatedReasons: pkg.truncatedReasons,
+          diffHash: pkg.diffHash
+        }
+      }
     };
   }
 );

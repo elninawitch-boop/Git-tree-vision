@@ -31,6 +31,8 @@ export interface ModalContext {
   getLocalState: () => any;
   getCurrentLocalRepoId: () => string | undefined;
   getActiveMode: () => "local" | "remote";
+  getCanSendMessage?: () => boolean;
+  getCanSampleLlm?: () => boolean;
   showToast: (msg: string, isError?: boolean) => void;
   closeModal: () => void;
   selectLocalPath: (targetPath: string, withRecoil?: boolean) => Promise<void>;

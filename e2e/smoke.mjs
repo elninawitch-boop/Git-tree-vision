@@ -109,7 +109,7 @@ async function main() {
     );
     const hashAfterLoad = await browser.evaluate("window.location.hash");
     assert.equal(hashAfterLoad, "", "Expected #token= hash to be stripped on connect");
-    console.log("PASS 1/12: page load, branch pills rendered, token stripped");
+    console.log("PASS 1/13: page load, branch pills rendered, token stripped");
 
     // 2. Click branch pill to checkout feat/demo.
     await browser.click('.wb-branch-pill[data-checkout-branch="feat/demo"]');
@@ -117,7 +117,7 @@ async function main() {
       '(() => { const a = document.querySelector("#branch-pills-strip .wb-branch-pill.active"); return a && a.textContent.includes("feat/demo"); })()',
       8_000
     );
-    console.log("PASS 2/12: branch pill checkout to feat/demo");
+    console.log("PASS 2/13: branch pill checkout to feat/demo");
 
     // 3. Switch to interactive canvas, wait for checkout SSE settle, drag main onto feat/demo, verify preview modal & SVG.
     await browser.click('[data-local-view="canvas"]');
@@ -158,7 +158,7 @@ async function main() {
       '(() => { const btn = document.querySelector("#modal-box [data-close-modal], #modal-box .wb-modal-close"); if (btn) btn.click(); else { const b = document.getElementById("modal-backdrop"); if (b) b.click(); } })()'
     );
     await browser.waitFor('document.getElementById("modal-backdrop").hidden === true', 5_000);
-    console.log("PASS 3/12: canvas drag-and-drop preview modal with animated SVG");
+    console.log("PASS 3/13: canvas drag-and-drop preview modal with animated SVG");
 
     // 4. Open Commit modal, confirm notes.txt & README.md appear, preview 2-hunk README.md Diff, and stage both hunks consecutively.
     await browser.click("#btn-git-commit");
@@ -200,7 +200,7 @@ async function main() {
       'document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))'
     );
     await browser.waitFor('document.getElementById("modal-backdrop").hidden === true', 5_000);
-    console.log("PASS 4/12: commit modal lists notes.txt, previews 2-hunk README.md diff, stages both hunks consecutively, no desc/hint overlap, and closes on Esc");
+    console.log("PASS 4/13: commit modal lists notes.txt, previews 2-hunk README.md diff, stages both hunks consecutively, no desc/hint overlap, and closes on Esc");
 
     // 5. Toggle dark/light theme twice.
     const themeBefore = await browser.evaluate("document.documentElement.dataset.theme");
@@ -214,7 +214,7 @@ async function main() {
       `document.documentElement.dataset.theme === ${JSON.stringify(themeBefore)}`,
       4_000
     );
-    console.log(`PASS 5/12: theme toggle round-trip (${themeBefore})`);
+    console.log(`PASS 5/13: theme toggle round-trip (${themeBefore})`);
 
     // 6. SSE live auto-refresh on external git commit without manual refresh click.
     git(repoDir, ["commit", "--allow-empty", "-m", "e2e-external-commit"]);
@@ -222,7 +222,7 @@ async function main() {
       '(document.getElementById("local-canvas-host")?.textContent || document.body.textContent || "").includes("e2e-external-commit")',
       8_000
     );
-    console.log("PASS 6/12: SSE auto-refresh showed external commit");
+    console.log("PASS 6/13: SSE auto-refresh showed external commit");
 
     // 7. Open Worktree modal and confirm main worktree is listed.
     await browser.click("#btn-worktrees");
@@ -232,7 +232,7 @@ async function main() {
     );
     await browser.evaluate('(() => { const btn = document.querySelector("#wt-close"); if (btn) btn.click(); })()');
     await browser.waitFor('document.getElementById("modal-backdrop").hidden === true', 5_000);
-    console.log("PASS 7/12: worktree modal lists main worktree");
+    console.log("PASS 7/13: worktree modal lists main worktree");
 
     // 8. Open Commit Search modal and search for "demo".
     await browser.click("#btn-commit-search");
@@ -365,7 +365,7 @@ async function main() {
     assert.equal(finalStats.hasMain, true);
     assert.equal(finalStats.hasFeat, true);
     assert.equal(finalStats.hasTag, true);
-    console.log(`PASS 10/12: table view scrolled ${pagesLoaded} pages (1050 commits, 0 duplicate OIDs, refs intact)`);
+    console.log(`PASS 10/13: table view scrolled ${pagesLoaded} pages (1050 commits, 0 duplicate OIDs, refs intact)`);
 
     // 11. Interactive canvas minimap, bird's-eye overview, Alt box-zoom, viewport culling cap, and SSE drag protection.
     await browser.click('[data-local-view="canvas"]');
@@ -457,7 +457,7 @@ async function main() {
       '(document.getElementById("local-canvas-host")?.textContent || document.body.textContent || "").includes("e2e-sse-during-drag")',
       8_000
     );
-    console.log(`PASS 11/12: minimap, overview, Alt box-zoom, culling (${mountedCount} nodes), and SSE drag guard`);
+    console.log(`PASS 11/13: minimap, overview, Alt box-zoom, culling (${mountedCount} nodes), and SSE drag guard`);
 
     // 12. Search -> Canvas locate (out-of-window commit #123) and canvas scope filter (filePath)
     await browser.click("#btn-commit-search");
@@ -493,7 +493,60 @@ async function main() {
     );
     await browser.click("#ic-scope-clear");
     await browser.waitFor('!document.getElementById("ic-scope-banner")', 8_000);
-    console.log("PASS 12/12: search->canvas locate re-anchored & highlighted commit #123; path scope filter applied & cleared");
+    console.log("PASS 12/13: search->canvas locate re-anchored & highlighted commit #123; path scope filter applied & cleared");
+
+    // 13. AI diff draft panel: default off, filters .env secret, parses pasted JSON draft without committing
+    await browser.click('[data-local-view="graph"]');
+    const headBeforeAi = git(repoLargeDir, ["rev-parse", "HEAD"]).trim();
+    const e2eSecret = "E2E_TOP_SECRET_DO_NOT_LEAK=999";
+    fs.writeFileSync(path.join(repoLargeDir, ".env"), `${e2eSecret}\n`, "utf8");
+    fs.writeFileSync(path.join(repoLargeDir, "ai-demo.txt"), "safe e2e change\n", "utf8");
+    try {
+      await browser.click("#btn-git-commit");
+      await browser.waitFor(
+        '(() => { const m = document.getElementById("modal-backdrop"); return m && !m.hidden && Boolean(document.getElementById("cm-ai-open-btn")); })()',
+        8_000
+      );
+      const panelDefaultPresent = await browser.evaluate('Boolean(document.getElementById("cm-ai-panel"))');
+      assert.equal(panelDefaultPresent, false, "AI draft panel must be OFF by default when commit modal opens");
+
+      await browser.click("#cm-ai-open-btn");
+      await browser.waitFor('Boolean(document.getElementById("cm-ai-panel"))', 8_000);
+      const aiCheck = await browser.evaluate(`(() => {
+        const shield = document.getElementById("cm-ai-shield")?.textContent || "";
+        const prompt = document.getElementById("cm-ai-prompt-pre")?.textContent || "";
+        return { shield, prompt };
+      })()`);
+      assert.equal(aiCheck.shield.includes(".env"), true, "Expected .env to appear in sensitive exclusion shield");
+      assert.equal(aiCheck.prompt.includes("E2E_TOP_SECRET_DO_NOT_LEAK"), false, "Secret .env contents must NEVER leak into prompt");
+
+      await browser.evaluate(`(() => {
+        const ta = document.getElementById("cm-ai-paste-input");
+        ta.value = JSON.stringify({
+          riskLevel: "low",
+          riskSummary: ["Docs update only"],
+          summary: "docs(e2e): verify ai draft fill",
+          description: "草稿回填验证 / Draft-only verification"
+        });
+        document.getElementById("cm-ai-parse-apply-btn")?.click();
+      })()`);
+      await browser.waitFor(
+        'document.getElementById("cm-summary")?.value === "docs(e2e): verify ai draft fill"',
+        5_000
+      );
+      const descVal = await browser.evaluate('document.getElementById("cm-desc")?.value || ""');
+      assert.equal(descVal.includes("Draft-only verification"), true, "Expected AI draft description to fill #cm-desc");
+      assert.equal(git(repoLargeDir, ["rev-parse", "HEAD"]).trim(), headBeforeAi, "AI draft apply must NEVER auto-commit");
+
+      await browser.evaluate(
+        'document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))'
+      );
+      await browser.waitFor('document.getElementById("modal-backdrop").hidden === true', 5_000);
+    } finally {
+      fs.rmSync(path.join(repoLargeDir, ".env"), { force: true });
+      fs.rmSync(path.join(repoLargeDir, "ai-demo.txt"), { force: true });
+    }
+    console.log("PASS 13/13: AI diff panel default off, .env secret filtered, pasted draft filled without auto-commit");
 
     console.log(`E2E SMOKE PASSED in ${((Date.now() - startedAt) / 1000).toFixed(2)}s`);
   } finally {

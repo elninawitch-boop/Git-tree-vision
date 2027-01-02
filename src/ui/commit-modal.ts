@@ -3,6 +3,7 @@ import type {
   WorkingTreeFileItem,
   WorkingTreeStatusSnapshot
 } from "../core/types";
+import { mountAiDraftPanel } from "./ai-draft-panel";
 import { escapeHtml } from "./render-github";
 import { triggerStageRecoil } from "./tactile";
 import type { Transport } from "./transport";
@@ -18,6 +19,8 @@ export interface CommitModalContext {
   btnGitPull: HTMLButtonElement;
   btnGitPush: HTMLButtonElement;
   getLocalState: () => any;
+  getCanSendMessage?: () => boolean;
+  getCanSampleLlm?: () => boolean;
   showToast: (msg: string, isError?: boolean) => void;
   closeModal: () => void;
   populateRecentPaths: (paths: string[]) => void;
@@ -62,6 +65,7 @@ export function createCommitModalController(ctx: CommitModalContext): CommitModa
   let diffLoadSeq = 0;
   let hunkActionBusy = false;
   let commitBusy = false;
+  let aiExcludePatterns: string[] = [];
   let backdropObserver: MutationObserver | null = null;
 
   const onDocKeydown = (e: KeyboardEvent): void => {
@@ -229,7 +233,10 @@ export function createCommitModalController(ctx: CommitModalContext): CommitModa
                   }
                 </div>
                 <label style="display:grid;gap:4px;">
-                  <span style="font-weight:600;font-size:12px;">提交摘要 (Summary) <span style="color:var(--wb-danger);">*</span></span>
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                    <span style="font-weight:600;font-size:12px;">提交摘要 (Summary) <span style="color:var(--wb-danger);">*</span></span>
+                    <button type="button" class="wb-btn wb-btn-ghost wb-btn-xs spring-btn" id="cm-ai-open-btn" ${files.length === 0 ? "disabled" : ""} title="手动预览脱敏 Diff 并生成 AI 风险摘要与提交草稿">✨ AI 草稿</button>
+                  </div>
                   <input id="cm-summary" class="wb-input" type="text" placeholder="简要说明本次改动，如 feat: add push modal" value="${escapeHtml(draftSummary)}" />
                 </label>
                 <label class="wb-commit-desc-field">
@@ -263,6 +270,7 @@ export function createCommitModalController(ctx: CommitModalContext): CommitModa
         const btnStagedOnly = modalBox.querySelector<HTMLButtonElement>("#cm-commit-staged");
         const btnOnly = modalBox.querySelector<HTMLButtonElement>("#cm-commit-only")!;
         const btnPush = modalBox.querySelector<HTMLButtonElement>("#cm-commit-push")!;
+        const btnAiOpen = modalBox.querySelector<HTMLButtonElement>("#cm-ai-open-btn");
 
         const loadFileDiff = async (
           file: WorkingTreeFileItem | undefined,
@@ -551,6 +559,47 @@ export function createCommitModalController(ctx: CommitModalContext): CommitModa
         };
         summaryInput.addEventListener("keydown", onHotkey);
         descInput.addEventListener("keydown", onHotkey);
+
+        btnAiOpen?.addEventListener("click", () => {
+          if (hunkActionBusy || commitBusy || files.length === 0) return;
+          diffLoadSeq += 1;
+          const selectedFiles: string[] = [];
+          const seen = new Set<string>();
+          for (const idx of selected) {
+            const f = files[idx];
+            if (!f) continue;
+            if (!seen.has(f.path)) {
+              seen.add(f.path);
+              selectedFiles.push(f.path);
+            }
+          }
+          void mountAiDraftPanel({
+            container: diffPane,
+            transport,
+            repositoryId: localState.repoId,
+            repoPath: localState.resolvedPath,
+            hasStagedFiles: stagedCount > 0,
+            selectedFiles,
+            excludePatterns: aiExcludePatterns,
+            onExcludePatternsChange: (next) => {
+              aiExcludePatterns = next;
+            },
+            canSampleLlm: Boolean(ctx.getCanSampleLlm?.()),
+            canSendMessage: Boolean(ctx.getCanSendMessage?.()),
+            summaryInput,
+            descInput,
+            onDraftApplied: (draft) => {
+              if (draft.summary) draftSummary = draft.summary;
+              if (draft.description) draftDesc = draft.description;
+            },
+            onCloseToDiff: () => {
+              if (activeFile) void loadFileDiff(activeFile, activeDiffTab);
+              else diffPane.innerHTML = `<div class="wb-diff-empty">请选择左侧文件查看 Diff 与代码块暂存。</div>`;
+            },
+            showToast,
+            isAlive: () => isOpenFlag
+          });
+        });
 
         modalBox.querySelector("#cm-close")?.addEventListener("click", close);
         modalBox.querySelector("#cm-cancel")?.addEventListener("click", close);

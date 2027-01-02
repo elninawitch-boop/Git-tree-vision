@@ -2494,6 +2494,349 @@ web-git-graph {
   }
 }
 
+/* AI Diff Risk Summary & Commit Draft Panel */
+.wb-ai-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  overflow-y: auto;
+  height: 100%;
+  box-sizing: border-box;
+  font-size: 12px;
+}
+
+.wb-ai-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wb-ai-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wb-ai-muted {
+  font-size: 11px;
+  color: var(--wb-muted);
+}
+
+.wb-ai-meta-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wb-ai-meta-chip {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--wb-raised);
+  border: 1px solid var(--wb-border);
+  color: var(--wb-muted);
+}
+
+.wb-ai-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wb-ai-scope-group {
+  display: inline-flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.wb-ai-scope-btn {
+  font-size: 11px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--wb-border);
+  background: var(--wb-raised);
+  color: var(--wb-fg);
+  cursor: pointer;
+}
+
+.wb-ai-scope-btn.is-active {
+  background: color-mix(in srgb, var(--wb-accent) 18%, var(--wb-raised));
+  border-color: var(--wb-accent);
+  color: var(--wb-accent);
+  font-weight: 600;
+}
+
+.wb-ai-exclude-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.wb-ai-exclude-input {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  padding: 4px 8px;
+}
+
+.wb-ai-trunc-banner {
+  padding: 6px 9px;
+  border-radius: 6px;
+  font-size: 11px;
+  color: var(--wb-warning);
+  background: color-mix(in srgb, var(--wb-warning) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--wb-warning) 42%, transparent);
+}
+
+.wb-ai-shield {
+  padding: 7px 9px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--wb-success) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--wb-success) 38%, transparent);
+  font-size: 11px;
+}
+
+.wb-ai-shield-title {
+  font-weight: 600;
+  color: var(--wb-success);
+  margin-bottom: 4px;
+}
+
+.wb-ai-shield-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.wb-ai-shield-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wb-ai-shield-reason {
+  color: var(--wb-muted);
+  flex-shrink: 0;
+}
+
+.wb-ai-risk-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wb-ai-local-risk {
+  font-size: 11px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--wb-border);
+  background: var(--wb-raised);
+}
+
+.wb-ai-local-risk.is-warn,
+.wb-ai-local-risk.is-high {
+  color: var(--wb-warning);
+  border-color: color-mix(in srgb, var(--wb-warning) 40%, transparent);
+  background: color-mix(in srgb, var(--wb-warning) 10%, transparent);
+}
+
+.wb-ai-section-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--wb-muted);
+}
+
+.wb-ai-files {
+  display: flex;
+  flex-direction: column;
+  max-height: 120px;
+  overflow-y: auto;
+  border: 1px solid var(--wb-border);
+  border-radius: 6px;
+}
+
+.wb-ai-file-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--wb-border);
+  font-size: 11px;
+}
+
+.wb-ai-file-row:last-child {
+  border-bottom: 0;
+}
+
+.wb-ai-file-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-ai-file-stats {
+  color: var(--wb-muted);
+  flex-shrink: 0;
+}
+
+.wb-ai-mini-tag {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--wb-raised);
+  border: 1px solid var(--wb-border);
+  flex-shrink: 0;
+}
+
+.wb-ai-mini-tag.is-warn {
+  color: var(--wb-warning);
+  border-color: color-mix(in srgb, var(--wb-warning) 40%, transparent);
+}
+
+.wb-ai-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.wb-ai-error {
+  padding: 6px 9px;
+  border-radius: 6px;
+  font-size: 11px;
+  color: var(--wb-danger);
+  background: color-mix(in srgb, var(--wb-danger) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--wb-danger) 38%, transparent);
+}
+
+.wb-ai-info {
+  padding: 6px 9px;
+  border-radius: 6px;
+  font-size: 11px;
+  color: var(--wb-accent);
+  background: color-mix(in srgb, var(--wb-accent) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--wb-accent) 38%, transparent);
+}
+
+.wb-ai-draft-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px;
+  border-radius: 7px;
+  border: 1px solid var(--wb-accent);
+  background: color-mix(in srgb, var(--wb-accent) 8%, var(--wb-bg));
+}
+
+.wb-ai-draft-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wb-ai-risk-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 999px;
+}
+
+.wb-ai-risk-badge.low {
+  color: var(--wb-success);
+  background: color-mix(in srgb, var(--wb-success) 18%, transparent);
+}
+
+.wb-ai-risk-badge.medium {
+  color: var(--wb-warning);
+  background: color-mix(in srgb, var(--wb-warning) 18%, transparent);
+}
+
+.wb-ai-risk-badge.high {
+  color: var(--wb-danger);
+  background: color-mix(in srgb, var(--wb-danger) 18%, transparent);
+}
+
+.wb-ai-risk-bullets {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 11px;
+  display: grid;
+  gap: 2px;
+}
+
+.wb-ai-draft-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.wb-ai-draft-label {
+  font-size: 10px;
+  color: var(--wb-muted);
+  font-weight: 600;
+}
+
+.wb-ai-draft-summary {
+  font-family: var(--wb-mono, monospace);
+  font-size: 11px;
+  padding: 4px 6px;
+  background: var(--wb-raised);
+  border-radius: 4px;
+}
+
+.wb-ai-draft-desc {
+  margin: 0;
+  font-size: 11px;
+  white-space: pre-wrap;
+  padding: 5px 6px;
+  background: var(--wb-raised);
+  border-radius: 4px;
+  max-height: 110px;
+  overflow-y: auto;
+}
+
+.wb-ai-prompt-details {
+  font-size: 11px;
+}
+
+.wb-ai-prompt-details summary {
+  cursor: pointer;
+  color: var(--wb-muted);
+}
+
+.wb-ai-prompt-pre {
+  margin: 6px 0 0;
+  padding: 8px;
+  font-size: 10px;
+  max-height: 160px;
+  overflow: auto;
+  border-radius: 6px;
+  border: 1px solid var(--wb-border);
+  background: var(--wb-raised);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.wb-ai-paste-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--wb-border);
+}
+
+.wb-ai-paste-input {
+  min-height: 60px;
+  max-height: 120px;
+  font-size: 11px;
+}
+
 /* ==========================================================
    V1.2: WORKTREE MODAL
    ========================================================== */
